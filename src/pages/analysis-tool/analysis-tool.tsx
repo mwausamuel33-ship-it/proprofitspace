@@ -14,7 +14,7 @@ import {
     getLastDigit,
     getSyntheticMarkets,
 } from '@/utils/digit-stats';
-import { computeDigitStats, computeEvenOddSignal, computeOverUnderSignal, TSignal } from '@/utils/signal-engine';
+import { computeDigitStats, computeEvenOddSignal, computeOverUnderSignal } from '@/utils/signal-engine';
 import { Localize } from '@deriv-com/translations';
 import { DigitCircles, MarketSuggestions, isAnalysisMarket, marketOrder } from '@/pages/signal-center/analysis-widgets';
 import './analysis-tool.scss';
@@ -70,10 +70,6 @@ const AnalysisTool = observer(() => {
         const clamped = Number.isFinite(parsed) ? Math.min(MAX_WINDOW, Math.max(MIN_WINDOW, Math.round(parsed))) : ticks_window;
         setTicksWindow(clamped);
         setTicksWindowInput(String(clamped));
-    };
-
-    const handleTrade = (signal: TSignal) => {
-        console.log('Trade signal:', signal);
     };
 
     return (
@@ -194,20 +190,18 @@ const AnalysisTool = observer(() => {
                     <span><Localize i18n_default_text='AI Signal Center' /></span>
                 </div>
                 <p className='pps-analysis-tool__disclaimer'>
-                    <Localize i18n_default_text='Signals are statistical measures of digit skew, not predictions. Confidence reflects how likely the observed deviation is real rather than noise.' />
+                    <Localize i18n_default_text='These cards compare historical digit frequencies with theoretical baselines. Statistical scores are approximate descriptive evidence, not probabilities of winning or predictions of the next tick.' />
                 </p>
                 <div className='pps-analysis-tool__signal-grid'>
                     <SignalCard
                         title='Even/Odd'
                         market={symbol}
                         signal={even_odd_signal}
-                        onTrade={handleTrade}
                     />
                     <SignalCard
                         title={`Over/Under (barrier ${barrier})`}
                         market={symbol}
                         signal={over_under_signal}
-                        onTrade={handleTrade}
                     />
                 </div>
             </div>

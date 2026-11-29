@@ -19,97 +19,133 @@ export type TEvenOddStat = {
     odd_percentage: number;
 };
 
-/**
- * Figures out how many decimal places a symbol quotes at (its "pip size"),
- * so the last digit of a tick can be read reliably even when the raw
- * number drops trailing zeroes (e.g. 474.30 -> 474.3).
- */
+const isValidDigit = (d: number): boolean =>
+    Number.isInteger(d) && d >= 0 && d <= 9;
+
 export const getDecimalPlaces = (symbol?: string): number => {
     if (!symbol) return 2;
+
     const symbols = api_base?.active_symbols || [];
-    const found = symbols.find((s: any) => (s.symbol || s.underlying_symbol) === symbol);
+    const found = symbols.find(
+        (s: any) => (s.symbol || s.underlying_symbol) === symbol
+    );
+
     const pip = found?.pip;
     if (!pip) return 2;
-    const pip_str = String(pip);
-    const decimal_part = pip_str.split('.')[1];
-    return decimal_part ? decimal_part.length : 0;
+
+    const pipString = String(pip);
+    const decimalPart = pipString.split('.')[1];
+
+    return decimalPart ? decimalPart.length : 0;
 };
 
-/** Extracts the last digit of a quote at a given decimal precision. */
 export const getLastDigit = (quote: number, decimals: number): number => {
+    if (!Number.isFinite(quote) || !Number.isInteger(decimals) || decimals < 0 || decimals > 8) {
+        return 0;
+    }
+
     const fixed = quote.toFixed(decimals);
-    const last_char = fixed.charAt(fixed.length - 1);
-    const digit = Number(last_char);
-    return Number.isNaN(digit) ? 0 : digit;
+    const digit = Number(fixed.charAt(fixed.length - 1));
+
+    return Number.isInteger(digit) && digit >= 0 && digit <= 9 ? digit : 0;
 };
 
-/** Builds a 0-9 frequency distribution (count + percentage) from a list of last digits. */
 export const computeDigitDistribution = (digits: number[]): TDigitStat[] => {
-    const counts = new Array(10).fill(0);
-    digits.forEach(d => {
-        if (d >= 0 && d <= 9) counts[d] += 1;
-    });
-    const total = digits.length || 1;
-    const mean_p = total / 10;
-    const se = Math.sqrt((mean_p * (1 - mean_p)) / total) || 1;
+    const validDigits = digits.filter(isValidDigit);
+    const counts = new Array<number>(10).fill(0);
+    const lastSeen = new Array<number>(10).fill(-1);
+    const streaks = new Array<number>(10).fill(0);
 
-    return counts.map((count, digit) => ({
-        digit,
-        count,
-        percentage: Number(((count / total) * 100).toFixed(1)),
-        z_score: Number(((count / total - mean_p) / se).toFixed(2)),
-        deviation: Number(((count / total - mean_p) * 100).toFixed(1)),
-        is_hot: (count / total) > 1.15 * mean_p,
-        is_cold: (count / total) < 0.85 * mean_p,
-        streak: 0,
-        last_seen: -1,
-    }));
+    validDigits.forEach((digit, index) => {
+        counts[digit]++;
+        lastSeen[digit] = index;
+    });
+
+    // Current consecutive run at the end of the sequence.
+    if (validDigits.length > 0) {
+        const latestDigit = validDigits[validDigits.length - 1];
+        for (let i = validDigits.length - 1; i >= 0; i--) {
+            if (validDigits[i] !== latestDigit) break;
+            streaks[latestDigit]++;
+        }
+    }
+
+    const total = validDigits.length;
+    const expectedProbability = 0.1;
+    const standardError = total > 0
+        ? Math.sqrt((expectedProbability * (1 - expectedProbability)) / total)
+        : 0;
+
+    return counts.map((count, digit) => {
+        const observedProbability = total > 0 ? count / total : 0;
+        const zScore = standardError > 0
+            ? (observedProbability - expectedProbability) / standardError
+            : 0;
+
+        return {
+            digit,
+            count,
+            percentage: Number((observedProbability * 100).toFixed(1)),
+            z_score: Number(zScore.toFixed(2)),
+            deviation: Number(((observedProbability - expectedProbability) * 100).toFixed(1)),
+            is_hot: total > 0 && observedProbability > 0.115,
+            is_cold: total > 0 && observedProbability < 0.085,
+            streak: streaks[digit],
+            last_seen: lastSeen[digit],
+        };
+    });
 };
 
 export const getMostFrequentDigit = (stats: TDigitStat[]): number | null => {
     if (!stats.length) return null;
-    return stats.reduce((max, curr) => (curr.count > max.count ? curr : max), stats[0]).digit;
+    return stats.reduce((max, curr) => curr.count > max.count ? curr : max, stats[0]).digit;
 };
 
 export const getLeastFrequentDigit = (stats: TDigitStat[]): number | null => {
     if (!stats.length) return null;
-    return stats.reduce((min, curr) => (curr.count < min.count ? curr : min), stats[0]).digit;
+    return stats.reduce((min, curr) => curr.count < min.count ? curr : min, stats[0]).digit;
 };
 
-/** Computes Even/Odd frequency split from a list of last digits. */
 export const computeEvenOdd = (digits: number[]): TEvenOddStat => {
-    const total = digits.length || 1;
-    const even_count = digits.filter(d => d % 2 === 0).length;
-    const odd_count = digits.length - even_count;
+    const validDigits = digits.filter(isValidDigit);
+    const total = validDigits.length;
+    const evenCount = validDigits.filter(d => d % 2 === 0).length;
+    const oddCount = total - evenCount;
+
     return {
-        even_count,
-        odd_count,
-        even_percentage: Number(((even_count / total) * 100).toFixed(1)),
-        odd_percentage: Number(((odd_count / total) * 100).toFixed(1)),
+        even_count: evenCount,
+        odd_count: oddCount,
+        even_percentage: total ? Number(((evenCount / total) * 100).toFixed(1)) : 0,
+        odd_percentage: total ? Number(((oddCount / total) * 100).toFixed(1)) : 0,
     };
 };
 
-/** Returns the volatility / synthetic-index style markets available for analysis. */
 export const getSyntheticMarkets = (): { symbol: string; display_name: string }[] => {
     const symbols = api_base?.active_symbols || [];
+
     return symbols
         .filter((s: any) => s.market === 'synthetic_index')
         .map((s: any) => ({
             symbol: s.symbol || s.underlying_symbol,
             display_name: s.display_name || s.symbol,
         }))
+        .filter((s: any) => Boolean(s.symbol))
         .sort((a, b) => a.display_name.localeCompare(b.display_name));
 };
 
 export const getScannableMarkets = (): { symbol: string; display_name: string }[] => {
     const symbols = api_base?.active_symbols || [];
-    const SCANNABLE_SUBMARKETS = new Set(['random_index', 'jump_index']);
+    const scannableSubmarkets = new Set(['random_index', 'jump_index']);
 
     return symbols
-        .filter((s: any) => s.market === 'synthetic_index' && SCANNABLE_SUBMARKETS.has(s.submarket))
+        .filter((s: any) =>
+            s.market === 'synthetic_index' &&
+            scannableSubmarkets.has(s.submarket)
+        )
         .map((s: any) => ({
             symbol: s.symbol || s.underlying_symbol,
             display_name: s.display_name || s.symbol,
         }))
+        .filter((s: any) => Boolean(s.symbol))
         .sort((a, b) => a.display_name.localeCompare(b.display_name));
 };

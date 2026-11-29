@@ -1,3 +1,5 @@
+import { computeDigitDistribution } from './digit-stats';
+import { binomialTwoSidedP, binomialUpperTailP } from '../analysis-engine/math';
 /**
  * ProProfitSpace AI Signal Engine — advanced computation core.
  *
@@ -87,7 +89,9 @@ export type TSignal = {
     expected_percentage: number;
     deviation: number;
     z_score: number;
-    confidence: number; // 0-99
+    p_value: number; // Exact unadjusted p-value for the selected comparison
+    adjusted_p_value: number; // Adjusted for selecting between candidate directions
+    confidence: number; // Legacy approximate evidence score; NOT win probability
     strength: TSignalStrength;
     risk_level: TRiskLevel;
     sample_size: number;
@@ -127,6 +131,9 @@ const erf = (x: number): number => {
 
 const normalCdf = (z: number): number => 0.5 * (1 + erf(z / Math.sqrt(2)));
 
+const isValidSignalDigit = (digit: number): boolean =>
+    Number.isInteger(digit) && digit >= 0 && digit <= 9;
+
 // Shannon entropy for a distribution
 const shannonEntropy = (counts: number[], total: number): number => {
     let entropy = 0;
@@ -144,58 +151,36 @@ const shannonEntropy = (counts: number[], total: number): number => {
 // ──────────────────────────────────────────────
 
 export const computeDigitStats = (digits: number[]): TDigitStat[] => {
-    const counts = new Array(10).fill(0);
-    const streaks = new Array(10).fill(0);
-    const lastSeen = new Array(10).fill(-1);
-    const total = digits.length || 1;
-
-    digits.forEach((d, i) => {
-        if (d >= 0 && d <= 9) {
-            counts[d]++;
-            if (lastSeen[d] === -1) lastSeen[d] = i;
-        }
-    });
-
-    // Calculate streaks
-    const recentDigits = digits.slice(-20);
-    for (let i = 0; i < 10; i++) {
-        let streak = 0;
-        for (let j = recentDigits.length - 1; j >= 0; j--) {
-            if (recentDigits[j] === i) streak++;
-            else break;
-        }
-        streaks[i] = streak;
-    }
-
-    const mean_p = total / 10;
-    const se = Math.sqrt((mean_p * (1 - mean_p)) / total) || 1;
-
-    return counts.map((count, digit) => ({
-        digit,
-        count,
-        percentage: Number(((count / total) * 100).toFixed(1)),
-        z_score: Number(((count / total - mean_p) / se).toFixed(2)),
-        deviation: Number(((count / total - mean_p) * 100).toFixed(1)),
-        is_hot: count / total > 1.15 * mean_p,
-        is_cold: count / total < 0.85 * mean_p,
-        streak: streaks[digit],
-        last_seen: lastSeen[digit],
-    }));
+    return computeDigitDistribution(digits);
 };
 
 export const computeEntropy = (digits: number[]): TEntropyResult => {
-    const counts = new Array(10).fill(0);
-    digits.forEach(d => { if (d >= 0 && d <= 9) counts[d]++; });
-    const n = digits.length || 1;
+    const validDigits = digits.filter(isValidSignalDigit);
+    const counts = new Array<number>(10).fill(0);
+
+    validDigits.forEach(digit => counts[digit]++);
+
+    const n = validDigits.length;
     const max_entropy = Math.log2(10);
+
+    if (n === 0) {
+        return {
+            entropy: 0,
+            max_entropy: Number(max_entropy.toFixed(3)),
+            normalized: 100,
+            is_low: false,
+        };
+    }
+
     const entropy = shannonEntropy(counts, n);
-    const normalized = max_entropy > 0 ? (entropy / max_entropy) * 100 : 50;
+    const normalized = (entropy / max_entropy) * 100;
 
     return {
         entropy: Number(entropy.toFixed(3)),
         max_entropy: Number(max_entropy.toFixed(3)),
         normalized: Number(normalized.toFixed(1)),
-        is_low: normalized < 65,
+        // Avoid interpreting small samples as meaningful low entropy.
+        is_low: n >= MIN_SAMPLE_PREFERRED && normalized < 65,
     };
 };
 
@@ -260,14 +245,16 @@ export const computeMomentum = (prices: number[]): TMomentumResult => {
 };
 
 export const computeDigitClustering = (digits: number[]): number => {
-    if (digits.length < 10) return 0;
+    const validDigits = digits.filter(isValidSignalDigit);
 
-    // Group consecutive digits and measure clustering
+    if (validDigits.length < 10) return 0;
+
     const clusters: number[] = [];
     let current_cluster = 1;
 
-    for (let i = 1; i < digits.length; i++) {
-        const diff = Math.abs(digits[i] - digits[i - 1]);
+    for (let i = 1; i < validDigits.length; i++) {
+        const diff = Math.abs(validDigits[i] - validDigits[i - 1]);
+
         if (diff <= 1) {
             current_cluster++;
         } else {
@@ -275,53 +262,73 @@ export const computeDigitClustering = (digits: number[]): number => {
             current_cluster = 1;
         }
     }
-    if (current_cluster > 1) clusters.push(current_cluster);
 
+    if (current_cluster > 1) clusters.push(current_cluster);
     if (clusters.length === 0) return 0;
 
-    const avg_cluster = clusters.reduce((s, c) => s + c, 0) / clusters.length;
-    const max_possible = Math.min(digits.length, 10);
+    const avg_cluster =
+        clusters.reduce((sum, value) => sum + value, 0) / clusters.length;
+
+    const max_possible = Math.min(validDigits.length, 10);
+
     return Number((avg_cluster / max_possible * 100).toFixed(1));
 };
 
 export const computePatternRepetition = (digits: number[]): number => {
-    if (digits.length < 20) return 0;
+    const validDigits = digits.filter(isValidSignalDigit);
 
-    const recent = digits.slice(-30);
-    const older = digits.slice(-60, -30);
+    if (validDigits.length < 20) return 0;
 
-    // Count pattern matches between two windows
+    const windowSize = Math.min(30, Math.floor(validDigits.length / 2));
+    const older = validDigits.slice(-2 * windowSize, -windowSize);
+    const recent = validDigits.slice(-windowSize);
+
+    if (older.length === 0 || recent.length === 0) return 0;
+
     let matches = 0;
-    const len = Math.min(recent.length, older.length);
-    for (let i = 0; i < len; i++) {
+
+    for (let i = 0; i < windowSize; i++) {
         if (recent[i] === older[i]) matches++;
     }
 
-    return Number((matches / len * 100).toFixed(1));
+    return Number((matches / windowSize * 100).toFixed(1));
 };
 
 export const computeRandomness = (digits: number[]): number => {
-    if (digits.length < 20) return 50;
+    const validDigits = digits.filter(isValidSignalDigit);
+    const n = validDigits.length;
 
-    // Runs test for randomness
+    if (n < MIN_SAMPLE) return 50;
+
+    const parity = validDigits.map(digit => digit % 2);
+    const n1 = parity.filter(value => value === 0).length;
+    const n2 = n - n1;
+
+    if (n1 === 0 || n2 === 0) return 0;
+
     let runs = 1;
-    for (let i = 1; i < digits.length; i++) {
-        const prev_even = digits[i - 1] % 2 === 0;
-        const curr_even = digits[i] % 2 === 0;
-        if (prev_even !== curr_even) runs++;
+
+    for (let i = 1; i < n; i++) {
+        if (parity[i] !== parity[i - 1]) runs++;
     }
 
-    const n = digits.length;
-    const n1 = digits.filter(d => d % 2 === 0).length;
-    const n2 = n - n1;
     const expected_runs = (2 * n1 * n2) / n + 1;
-    const variance_runs = (expected_runs - 1) * (expected_runs - 1) / (n - 1);
-    const z = variance_runs > 0 ? (runs - expected_runs) / Math.sqrt(variance_runs) : 0;
 
-    // Convert z-score to 0-100 randomness score (higher = more random)
-    const randomness = Math.max(0, Math.min(100, 50 + z * 10));
+    const variance_runs =
+        (2 * n1 * n2 * (2 * n1 * n2 - n)) /
+        (n * n * (n - 1));
 
-    return Number(randomness.toFixed(1));
+    if (variance_runs <= 0) return 0;
+
+    const z = (runs - expected_runs) / Math.sqrt(variance_runs);
+    const two_tailed_p = Math.max(
+        0,
+        Math.min(1, 2 * (1 - normalCdf(Math.abs(z))))
+    );
+
+    // Higher means the runs test found less evidence against randomness.
+    // This is NOT the probability that the market is random.
+    return Number((two_tailed_p * 100).toFixed(1));
 };
 
 export const computeMarketState = (digits: number[], prices: number[]): TMarketState => {
@@ -332,21 +339,18 @@ export const computeMarketState = (digits: number[], prices: number[]): TMarketS
     const repetition = computePatternRepetition(digits);
     const randomness = computeRandomness(digits);
 
-    // Composite confidence score
-    let confidence_score = 50;
-    if (entropy.is_low) confidence_score += 15;
-    if (volatility.is_stable) confidence_score += 10;
-    if (momentum.is_trending) confidence_score += 5;
-    if (clustering > 30) confidence_score += 10;
-    if (repetition > 40) confidence_score -= 5;
-    if (randomness > 70) confidence_score -= 5;
-    confidence_score = Math.max(0, Math.min(100, confidence_score));
+    // No calibrated predictive model exists for this composite.
+    // Keep the score neutral instead of inventing market confidence.
+    const confidence_score = 50;
 
-    // Health assessment
-    let health: TMarketHealth = 'good';
-    if (!volatility.is_stable && !entropy.is_low) health = 'poor';
-    else if (!volatility.is_stable || !entropy.is_low) health = 'fair';
-    else if (entropy.is_low && volatility.is_stable) health = 'excellent';
+    // Market health is descriptive, not a prediction of the next tick.
+    const validSampleSize = digits.filter(isValidSignalDigit).length;
+    const health: TMarketHealth =
+        validSampleSize < MIN_SAMPLE_PREFERRED || prices.length < 2
+            ? 'unstable'
+            : volatility.is_stable
+                ? 'good'
+                : 'fair';
 
     // Trend direction
     let trend: TTrendDirection = 'neutral';
@@ -372,19 +376,29 @@ export const computeMarketState = (digits: number[], prices: number[]): TMarketS
 // Core signal computation (enhanced)
 // ──────────────────────────────────────────────
 
-type TSideEval = { z: number; confidence: number; observed_p: number };
+type TSideEval = { z: number; confidence: number; observed_p: number; expected_p: number };
 
-const evaluateSide = (favourable_count: number, n: number, p0: number): TSideEval | null => {
+const evaluateSide = (favourable_count: number, n: number, p0: number): TSideEval => {
+    const observed_p = n > 0 ? favourable_count / n : 0;
+
     if (p0 <= 0 || p0 >= 1 || n < MIN_SAMPLE) {
-        return { z: 0, confidence: 0, observed_p: n ? favourable_count / n : 0 };
+        return { z: 0, confidence: 0, observed_p, expected_p: p0 };
     }
-    const observed_p = favourable_count / n;
+
     const se = Math.sqrt((p0 * (1 - p0)) / n);
-    if (se === 0) return { z: 0, confidence: 0, observed_p };
+    if (se === 0) {
+        return { z: 0, confidence: 0, observed_p, expected_p: p0 };
+    }
+
     const z = (observed_p - p0) / se;
     const two_tailed_p = 2 * (1 - normalCdf(Math.abs(z)));
-    const confidence = Math.max(0, Math.min(99, (1 - two_tailed_p) * 100));
-    return { z, confidence, observed_p };
+
+    // This is an evidence score, NOT the probability of winning.
+    const confidence = z > 0
+        ? Math.max(0, Math.min(99, (1 - two_tailed_p) * 100))
+        : 0;
+
+    return { z, confidence, observed_p, expected_p: p0 };
 };
 
 const strengthFromZ = (abs_z: number): TSignalStrength => {
@@ -401,45 +415,36 @@ const riskFromConfidence = (confidence: number): TRiskLevel => {
     return 'extreme';
 };
 
-const buildReason = (label: string, observed_pct: number, expected_pct: number, n: number, confidence: number, market_state: TMarketState): string => {
+const buildReason = (
+    label: string,
+    observed_pct: number,
+    expected_pct: number,
+    n: number
+): string => {
     if (n < MIN_SAMPLE) {
-        return `Collecting ticks — need at least ${MIN_SAMPLE} in this window (have ${n}) before a signal is statistically meaningful.`;
-    }
-    const _deviation = Math.abs(observed_pct - expected_pct);
-    const parts: string[] = [];
-
-    parts.push(`${label} sits at ${observed_pct.toFixed(1)}% over the last ${n} ticks vs an expected ${expected_pct.toFixed(1)}%.`);
-
-    if (market_state.entropy.is_low) {
-        parts.push(`Market entropy is low (${market_state.entropy.normalized.toFixed(0)}%), indicating a non-random distribution that may persist.`);
-    }
-    if (market_state.volatility.is_stable) {
-        parts.push('Volatility is stable — conditions are predictable.');
-    } else {
-        parts.push('Volatility is elevated — exercise caution.');
-    }
-    if (market_state.digit_clustering > 30) {
-        parts.push(`Digit clustering detected (${market_state.digit_clustering.toFixed(0)}%), suggesting pattern formation.`);
-    }
-    if (market_state.pattern_repetition > 40) {
-        parts.push(`Pattern repetition observed (${market_state.pattern_repetition.toFixed(0)}%) across recent windows.`);
+        return `Insufficient sample: ${n} valid ticks collected; at least ${MIN_SAMPLE} are required for the current minimum sample threshold.`;
     }
 
-    parts.push(`Statistical confidence: ${confidence.toFixed(0)}%.`);
+    const deviation = observed_pct - expected_pct;
+    const direction = deviation > 0 ? "above" : deviation < 0 ? "below" : "at";
 
-    return parts.join(' ');
+    return `${label} appeared in ${observed_pct.toFixed(1)}% of ${n} valid historical ticks. This is ${Math.abs(deviation).toFixed(1)} percentage points ${direction} the theoretical baseline of ${expected_pct.toFixed(1)}%. Historical deviation alone does not establish persistence or predict the next outcome.`;
 };
 
 export const computeEvenOddSignal = (digits: number[], prices: number[] = []): TSignal => {
-    const n = digits.length;
-    const even_count = digits.filter(d => d % 2 === 0).length;
+    const validDigits = digits.filter(
+        d => Number.isInteger(d) && d >= 0 && d <= 9
+    );
+    const n = validDigits.length;
+    const even_count = validDigits.filter(d => d % 2 === 0).length;
     const odd_count = n - even_count;
     const favour_even = even_count >= odd_count;
     const favourable_count = favour_even ? even_count : odd_count;
 
     const evaluation = evaluateSide(favourable_count, n, 0.5) as TSideEval;
+    const p_value = binomialTwoSidedP(even_count, n, 0.5);
     const observed_percentage = n ? Number(((favourable_count / n) * 100).toFixed(1)) : 0;
-    const strength = strengthFromZ(Math.abs(evaluation.z));
+    const strength = strengthFromZ(Math.max(0, evaluation.z));
     const risk_level = riskFromConfidence(evaluation.confidence);
     const label = favour_even ? 'Even' : 'Odd';
 
@@ -458,11 +463,13 @@ export const computeEvenOddSignal = (digits: number[], prices: number[] = []): T
         expected_percentage: 50,
         deviation: Number((observed_percentage - 50).toFixed(1)),
         z_score: Number(evaluation.z.toFixed(2)),
+        p_value,
+        adjusted_p_value: p_value,
         confidence: Number(evaluation.confidence.toFixed(1)),
         strength,
         risk_level,
         sample_size: n,
-        reason: buildReason(label, observed_percentage, 50, n, evaluation.confidence, market_state),
+        reason: buildReason(label, observed_percentage, 50, n),
         trade_score,
         expected_win_rate,
         expected_duration_seconds: duration,
@@ -477,23 +484,51 @@ export const computeEvenOddSignal = (digits: number[], prices: number[] = []): T
 };
 
 export const computeOverUnderSignal = (digits: number[], barrier: number, prices: number[] = []): TSignal => {
-    const n = digits.length;
-    const over_count = digits.filter(d => d > barrier).length;
-    const under_count = digits.filter(d => d < barrier).length;
+    if (!Number.isInteger(barrier) || barrier < 0 || barrier > 9) {
+        throw new RangeError('Over/Under barrier must be an integer from 0 to 9.');
+    }
+
+    const validDigits = digits.filter(
+        d => Number.isInteger(d) && d >= 0 && d <= 9
+    );
+    const n = validDigits.length;
+    const over_count = validDigits.filter(d => d > barrier).length;
+    const under_count = validDigits.filter(d => d < barrier).length;
     const p_over = (9 - barrier) / 10;
     const p_under = barrier / 10;
 
     const over_eval = evaluateSide(over_count, n, p_over);
     const under_eval = evaluateSide(under_count, n, p_under);
 
-    let pick: 'over' | 'under' = 'over';
-    if (under_eval && (!over_eval || Math.abs(under_eval.z) > Math.abs(over_eval.z))) {
-        pick = 'under';
-    }
+    // At barrier 0, Under is impossible. At barrier 9, Over is impossible.
+    // At interior barriers, compare the signed deviations, not absolute z-scores.
+    const over_possible = p_over > 0;
+    const under_possible = p_under > 0;
+
+    const pick: 'over' | 'under' =
+        !over_possible
+            ? 'under'
+            : !under_possible
+                ? 'over'
+                : under_eval.z > over_eval.z
+                    ? 'under'
+                    : 'over';
+
     const chosen = (pick === 'over' ? over_eval : under_eval) as TSideEval;
-    const expected_percentage = Number(((pick === 'over' ? p_over : p_under) * 100).toFixed(1));
+    const chosen_count = pick === 'over' ? over_count : under_count;
+    const chosen_baseline = pick === 'over' ? p_over : p_under;
+
+    // Exact one-sided test for an unusually high count in the selected direction.
+    // Bonferroni adjustment accounts for choosing between Over and Under.
+    const p_value = binomialUpperTailP(chosen_count, n, chosen_baseline);
+    const adjusted_p_value = Math.min(
+        1,
+        p_value * (over_possible && under_possible ? 2 : 1)
+    );
+
+    const expected_percentage = Number((chosen_baseline * 100).toFixed(1));
     const observed_percentage = Number((chosen.observed_p * 100).toFixed(1));
-    const strength = strengthFromZ(Math.abs(chosen.z));
+    const strength = strengthFromZ(Math.max(0, chosen.z));
     const risk_level = riskFromConfidence(chosen.confidence);
     const label = pick === 'over' ? `Over ${barrier}` : `Under ${barrier}`;
 
@@ -512,11 +547,13 @@ export const computeOverUnderSignal = (digits: number[], barrier: number, prices
         expected_percentage,
         deviation: Number((observed_percentage - expected_percentage).toFixed(1)),
         z_score: Number(chosen.z.toFixed(2)),
+        p_value,
+        adjusted_p_value,
         confidence: Number(chosen.confidence.toFixed(1)),
         strength,
         risk_level,
         sample_size: n,
-        reason: buildReason(label, observed_percentage, expected_percentage, n, chosen.confidence, market_state),
+        reason: buildReason(label, observed_percentage, expected_percentage, n),
         trade_score,
         expected_win_rate,
         expected_duration_seconds: duration,
@@ -542,11 +579,10 @@ const computeTradeScore = (confidence: number, market_state: TMarketState, sampl
     return Number(Math.max(0, Math.min(100, score)).toFixed(1));
 };
 
-const computeExpectedWinRate = (eval_result: TSideEval, n: number): number => {
-    if (n < MIN_SAMPLE) return 50;
-    const base = eval_result.observed_p * 100;
-    const confidence_adj = (eval_result.confidence / 100) * 10;
-    return Number(Math.max(40, Math.min(95, base + confidence_adj)).toFixed(1));
+const computeExpectedWinRate = (eval_result: TSideEval, _n: number): number => {
+    // This reports the theoretical contract hit-rate baseline,
+    // not a prediction derived from historical frequency.
+    return Number((eval_result.expected_p * 100).toFixed(1));
 };
 
 const computeRecommendedStake = (confidence: number, risk_level: TRiskLevel): number => {
@@ -576,29 +612,16 @@ const buildAIExplanation = (
     expected: number,
     n: number
 ): string => {
+    const deviation = observed - expected;
     const parts: string[] = [];
 
-    parts.push(`AI analysis for ${label}:`);
+    parts.push(`Historical comparison for ${label}: ${observed.toFixed(1)}% observed against a ${expected.toFixed(1)}% theoretical baseline across ${n} valid ticks.`);
+    parts.push(`The observed deviation is ${deviation > 0 ? "+" : ""}${deviation.toFixed(1)} percentage points; the approximate z-score is ${eval_result.z.toFixed(2)}.`);
+    parts.push(`Normalized digit entropy is ${market_state.entropy.normalized.toFixed(1)}%. Entropy describes the distribution of digits in this sample; it does not demonstrate that the distribution will persist.`);
+    parts.push(`Price coefficient of variation is ${market_state.volatility.coefficient_of_variation.toFixed(4)}. This describes relative price dispersion, not signal reliability.`);
+    parts.push("The statistical score uses an approximate normal test and should not be interpreted as a probability of winning.");
 
-    if (market_state.entropy.is_low) {
-        parts.push(`Market entropy is ${market_state.entropy.normalized.toFixed(0)}% — below the 65% randomness threshold, indicating a structured digit distribution.`);
-    } else {
-        parts.push(`Market entropy is ${market_state.entropy.normalized.toFixed(0)}% — approaching randomness, signal persistence is uncertain.`);
-    }
-
-    if (market_state.volatility.is_stable) {
-        parts.push('Stable volatility conditions support signal reliability.');
-    } else {
-        parts.push(`Elevated volatility (CV: ${market_state.volatility.coefficient_of_variation.toFixed(4)}) increases uncertainty.`);
-    }
-
-    if (market_state.digit_clustering > 30) {
-        parts.push(`Digit clustering of ${market_state.digit_clustering.toFixed(0)}% suggests consecutive pattern formation.`);
-    }
-
-    parts.push(`Observed ${observed.toFixed(1)}% vs expected ${expected.toFixed(1)}% over ${n} ticks. Confidence: ${eval_result.confidence.toFixed(0)}%.`);
-
-    return parts.join(' ');
+    return parts.join(" ");
 };
 
 // ──────────────────────────────────────────────
@@ -625,7 +648,7 @@ export const analyzeRecovery = (
 
     const new_signal = previous_signal.contract_type === 'DIGITEVEN' || previous_signal.contract_type === 'DIGITODD'
         ? computeEvenOddSignal(new_digits, new_prices)
-        : computeOverUnderSignal(new_digits, previous_signal.barrier || 5, new_prices);
+        : computeOverUnderSignal(new_digits, previous_signal.barrier ?? 5, new_prices);
 
     const same_direction = new_signal.contract_type === previous_signal.contract_type;
     const confidence_delta = new_signal.confidence - previous_signal.confidence;

@@ -99,13 +99,21 @@ export const NEW_BOTS: TStoreBot[] = [
         xml: () => loadXml('EvenOddCycle_Bot'),
     },
     {
+        id: 'over-under-recovery-bot',
+        name: 'Falcon Over Under Recovery',
+        description:
+            'Standalone Over/Under digit trading bot with configurable contract barrier, stake, duration, martingale, take profit and stop loss.',
+        rating: 5,
+        is_new: true,
+        xml: () => loadXml('Over2Under7_Bot'),
+    },
+    {
         id: 'even-odd-recovery-bot',
         name: 'Wolf Even Odd Recovery',
         description:
             'Trades Even or Odd, your choice. After a loss on Even it waits for two odd digits in a row, then trades Odd (and the reverse after a loss on Odd). If the recovery trades lose it goes back to your normal contract. Martingale stake, take profit and stop loss built in.',
         rating: 5,
         is_new: true,
-        follow_market: true,
         xml: () => loadXml('EvenOddRecovery_Bot'),
     },
     {

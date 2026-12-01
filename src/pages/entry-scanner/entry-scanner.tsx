@@ -10,11 +10,7 @@ type TSignalType = typeof SIGNAL_TYPES[number];
 
 const EntryScanner = observer(() => {
     const [signalType, setSignalType] = useState<TSignalType | 'all'>('all');
-    const [confidenceThreshold, setConfidenceThreshold] = useState(70);
-    const [minAiScore, setMinAiScore] = useState(50);
-    const [maxRisk, setMaxRisk] = useState<'low' | 'medium' | 'high' | 'all'>('all');
-    const [recoveryEnabled, setRecoveryEnabled] = useState(true);
-    const [maxAnalyses, setMaxAnalyses] = useState(3);
+    const [minSampleSize, setMinSampleSize] = useState(50);
 
     const { signals, is_scanning, last_scan } = useMultiMarketScanner({ interval_ms: 25000 });
 
@@ -26,11 +22,12 @@ const EntryScanner = observer(() => {
     const filteredSignals = useMemo(() => {
         return signals.filter(sig => {
             if (signalType !== 'all' && sig.contract_type !== signalType) return false;
-            if ((sig.confidence || 0) < confidenceThreshold) return false;
-            if ((sig.confidence || 0) < minAiScore) return false;
-            return true;
-        }).sort((a, b) => (b.confidence || 0) - (a.confidence || 0));
-    }, [signals, signalType, confidenceThreshold, minAiScore]);
+            return sig.sample_size >= minSampleSize;
+        }).sort((a, b) => {
+            const evidenceDifference = (b.evidence_score ?? -1) - (a.evidence_score ?? -1);
+            return evidenceDifference || b.sample_size - a.sample_size;
+        });
+    }, [signals, signalType, minSampleSize]);
 
     return (
         <div className='pps-entry-scanner'>
@@ -40,7 +37,7 @@ const EntryScanner = observer(() => {
                         <Localize i18n_default_text='Entry Scanner' />
                     </h2>
                     <p className='pps-entry-scanner__subtitle'>
-                        <Localize i18n_default_text='Advanced filtering for high-confidence trading opportunities' />
+                        <Localize i18n_default_text='Historical digit-pattern observations, not next-tick predictions' />
                     </p>
                 </div>
                 <div className='pps-entry-scanner__status'>
@@ -77,72 +74,15 @@ const EntryScanner = observer(() => {
 
                 <div className='pps-entry-scanner__filter'>
                     <label className='pps-entry-scanner__filter-label'>
-                        <Localize i18n_default_text='Min Confidence' />: {confidenceThreshold}%
+                        <Localize i18n_default_text='Minimum Valid Sample' />: {minSampleSize}
                     </label>
                     <input
                         type='range'
-                        min='50'
-                        max='99'
-                        value={confidenceThreshold}
-                        onChange={e => setConfidenceThreshold(Number(e.target.value))}
-                        className='pps-entry-scanner__range'
-                    />
-                </div>
-
-                <div className='pps-entry-scanner__filter'>
-                    <label className='pps-entry-scanner__filter-label'>
-                        <Localize i18n_default_text='Min AI Score' />: {minAiScore}
-                    </label>
-                    <input
-                        type='range'
-                        min='0'
-                        max='100'
-                        value={minAiScore}
-                        onChange={e => setMinAiScore(Number(e.target.value))}
-                        className='pps-entry-scanner__range'
-                    />
-                </div>
-
-                <div className='pps-entry-scanner__filter'>
-                    <label className='pps-entry-scanner__filter-label'>
-                        <Localize i18n_default_text='Max Risk' />
-                    </label>
-                    <select
-                        className='pps-entry-scanner__select'
-                        value={maxRisk}
-                        onChange={e => setMaxRisk(e.target.value as 'low' | 'medium' | 'high' | 'all')}
-                    >
-                        <option value='all'>All</option>
-                        <option value='low'>Low</option>
-                        <option value='medium'>Medium</option>
-                        <option value='high'>High</option>
-                    </select>
-                </div>
-
-                <div className='pps-entry-scanner__filter'>
-                    <label className='pps-entry-scanner__filter-label'>
-                        <Localize i18n_default_text='Recovery' />
-                    </label>
-                    <label className='pps-entry-scanner__toggle'>
-                        <input
-                            type='checkbox'
-                            checked={recoveryEnabled}
-                            onChange={e => setRecoveryEnabled(e.target.checked)}
-                        />
-                        <span className='pps-entry-scanner__toggle-slider'></span>
-                    </label>
-                </div>
-
-                <div className='pps-entry-scanner__filter'>
-                    <label className='pps-entry-scanner__filter-label'>
-                        <Localize i18n_default_text='Max Analyses' />: {maxAnalyses}
-                    </label>
-                    <input
-                        type='range'
-                        min='1'
-                        max='5'
-                        value={maxAnalyses}
-                        onChange={e => setMaxAnalyses(Number(e.target.value))}
+                        min='20'
+                        max='300'
+                        step='10'
+                        value={minSampleSize}
+                        onChange={e => setMinSampleSize(Number(e.target.value))}
                         className='pps-entry-scanner__range'
                     />
                 </div>
@@ -161,7 +101,7 @@ const EntryScanner = observer(() => {
                 {filteredSignals.length === 0 ? (
                     <div className='pps-entry-scanner__empty'>
                         <p>
-                            <Localize i18n_default_text='No signals match your current filters. Try lowering the confidence threshold or widening the signal type selection.' />
+                            <Localize i18n_default_text='No observations match these filters. Try lowering the minimum sample size or selecting another signal type.' />
                         </p>
                     </div>
                 ) : (
@@ -184,17 +124,15 @@ const EntryScanner = observer(() => {
                                          sig.label}
                                     </span>
                                 </div>
-                                <div className='pps-entry-card__confidence'>
-                                    <div className='pps-entry-card__confidence-bar'>
-                                        <div
-                                            className='pps-entry-card__confidence-fill'
-                                            style={{
-                                                width: `${Math.max(4, sig.confidence || 0)}%`,
-                                                background: (sig.confidence || 0) >= 80 ? 'var(--brand-success)' : (sig.confidence || 0) >= 60 ? 'var(--brand-warning)' : 'var(--status-danger)',
-                                            }}
-                                        />
-                                    </div>
-                                    <span className='pps-entry-card__confidence-value'>{(sig.confidence || 0).toFixed(0)}%</span>
+                                    <div className='pps-entry-card__confidence'>
+                                    <span className='pps-entry-card__confidence-value'>
+                                        {sig.basis === 'historical_digit_skew'
+                                            ? 'Historical digit skew'
+                                            : `Even/Odd evidence: ${(sig.evidence_score ?? 0).toFixed(0)}/99`}
+                                    </span>
+                                    <span className='pps-entry-card__confidence-value'>
+                                        {sig.sample_size} valid ticks
+                                    </span>
                                 </div>
                                 <div className='pps-entry-card__footer'>
                                     <span className='pps-entry-card__time'>{formatTime(sig.detected_at)}</span>

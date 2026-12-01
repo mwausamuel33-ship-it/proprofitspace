@@ -10,7 +10,9 @@ type TScannerSignal = {
     contract_type: 'DIGITOVER' | 'DIGITUNDER' | 'DIGITEVEN' | 'DIGITODD';
     barrier: number | null;
     label: string;
-    confidence: number;
+    evidence_score: number | null;
+    sample_size: number;
+    basis: 'historical_digit_skew' | 'even_odd_deviation';
     triggering_digits?: { digit: number; percentage: number }[];
     detected_at: number;
 };
@@ -65,8 +67,12 @@ export const useMultiMarketScanner = (
 
             const history_prices: string[] = response?.history?.prices || [];
             const history_times: (string | number)[] = response?.history?.times || [];
-            const prices = history_prices.map((p: string) => Number(p));
-            const times = history_times.map((t: string | number) => Number(t));
+            const prices = history_prices
+                .map((p: string) => Number(p))
+                .filter((price: number) => Number.isFinite(price));
+            const times = history_times
+                .map((t: string | number) => Number(t))
+                .filter((time: number) => Number.isFinite(time));
 
             if (prices.length > 0) {
                 cache_ref.current.set(symbol, { prices, times, ts: now });
@@ -80,7 +86,9 @@ export const useMultiMarketScanner = (
 
     const evaluateMarket = (symbol: string, prices: number[], _times: number[]): TScanResult => {
         const decimals = getDecimalPlacesLocal(symbol);
-        const digits = prices.map(p => getLastDigit(p, decimals));
+        const digits = prices
+            .map(p => getLastDigit(p, decimals))
+            .filter(digit => Number.isInteger(digit) && digit >= 0 && digit <= 9);
         const sample_size = digits.length;
 
         if (sample_size < MIN_SAMPLE) {
@@ -95,7 +103,9 @@ export const useMultiMarketScanner = (
             contract_type: sig.contract_type,
             barrier: sig.barrier,
             label: `${sig.contract_type === 'DIGITOVER' ? 'Over' : 'Under'} ${sig.barrier}`,
-            confidence: 100,
+            evidence_score: null,
+            sample_size,
+            basis: 'historical_digit_skew',
             triggering_digits: sig.triggering_digits,
             detected_at: Date.now(),
         }));
@@ -103,14 +113,16 @@ export const useMultiMarketScanner = (
         const even_odd_signal = computeEvenOddSignal(digits);
         const even_odd_results: TScannerSignal[] = [];
 
-        if (even_odd_signal.sample_size >= MIN_SAMPLE && even_odd_signal.confidence >= 70) {
+        if (even_odd_signal.sample_size >= MIN_SAMPLE && even_odd_signal.confidence > 0) {
             even_odd_results.push({
                 symbol,
                 display_name: '',
                 contract_type: even_odd_signal.contract_type,
                 barrier: null,
                 label: even_odd_signal.label,
-                confidence: even_odd_signal.confidence,
+                evidence_score: even_odd_signal.confidence,
+                sample_size: even_odd_signal.sample_size,
+                basis: 'even_odd_deviation',
                 detected_at: Date.now(),
             });
         }

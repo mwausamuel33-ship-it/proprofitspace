@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { setAnalysedMarket } from '@/utils/analysed-market';
 import { observer } from 'mobx-react-lite';
 import classNames from 'classnames';
@@ -7,6 +7,7 @@ import { CONNECTION_STATUS } from '@/external/bot-skeleton/services/api/observab
 import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
 import { useTickHistory } from '@/hooks/useTickHistory';
+import { useSignalBotRunner } from '@/hooks/use-signal-bot-runner';
 import {
     computeDigitDistribution,
     computeEvenOdd,
@@ -26,6 +27,7 @@ const MAX_WINDOW = 5000;
 const AnalysisTool = observer(() => {
     const { connectionStatus } = useApiBase();
     const { client } = useStore() ?? {};
+    const { runSignal, stopExecution, getExecution, isExecuted, isExecuting } = useSignalBotRunner();
     const [markets, setMarkets] = useState<{ symbol: string; display_name: string }[]>([]);
     const [symbol, setSymbol] = useState('');
     useEffect(() => {
@@ -64,6 +66,26 @@ const AnalysisTool = observer(() => {
 
     const even_odd_signal = useMemo(() => computeEvenOddSignal(digits, windowed_prices), [digits, windowed_prices]);
     const over_under_signal = useMemo(() => computeOverUnderSignal(digits, barrier, windowed_prices), [digits, barrier, windowed_prices]);
+
+    const overSignalId = useMemo(() => String(over_under_signal.timestamp), [over_under_signal]);
+    const overExecution = useMemo(() => getExecution(overSignalId), [getExecution, overSignalId]);
+    const isOverExecuted = useMemo(() => isExecuted(overSignalId), [isExecuted, overSignalId]);
+    const isOverRunning = useMemo(() => isExecuting && overExecution?.status === 'running', [isExecuting, overExecution]);
+
+    const handleRunSignal = useCallback(
+        async (signal: any) => {
+            try {
+                await runSignal(signal, symbol);
+            } catch (e: any) {
+                console.error('Signal execution failed:', e?.message || e);
+            }
+        },
+        [runSignal, symbol]
+    );
+
+    const handleStopSignal = useCallback(() => {
+        stopExecution(overSignalId);
+    }, [stopExecution, overSignalId]);
 
     const commitTicksWindow = () => {
         const parsed = Number(ticks_window_input);
@@ -202,8 +224,39 @@ const AnalysisTool = observer(() => {
                         title={`Over/Under (barrier ${barrier})`}
                         market={symbol}
                         signal={over_under_signal}
+                        onRun={handleRunSignal}
+                        isExecuted={isOverExecuted}
+                        executionStatus={overExecution?.status}
+                        isRunningSignal={isOverRunning}
                     />
                 </div>
+
+                {isOverExecuted || isOverRunning && (
+                    <div className='pps-analysis-tool__execution-info'>
+                        {isOverRunning && (
+                            <div className='pps-analysis-tool__execution-running'>
+                                <span className='pps-analysis-tool__execution-dot'></span>
+                                <span>Signal execution running&hellip;</span>
+                                <button
+                                    className='pps-analysis-tool__execution-stop'
+                                    onClick={handleStopSignal}
+                                >
+                                    Stop
+                                </button>
+                            </div>
+                        )}
+                        {overExecution && overExecution.status !== 'running' && (
+                            <div className='pps-analysis-tool__execution-result'>
+                                <span className={`pps-analysis-tool__execution-badge pps-analysis-tool__execution-badge--${overExecution.status}`}>
+                                    {overExecution.status.charAt(0).toUpperCase() + overExecution.status.slice(1)}
+                                </span>
+                                {overExecution.error && (
+                                    <span className='pps-analysis-tool__execution-error'>{overExecution.error}</span>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
         </div>
     );

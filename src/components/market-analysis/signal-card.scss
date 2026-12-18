@@ -359,3 +359,267 @@
         transform: translateY(0);
     }
 }
+
+.pps-signal-card--over-under {
+    &::before {
+        background: linear-gradient(90deg, var(--brand-success), var(--brand-danger));
+    }
+}
+
+.pps-signal-card--executed {
+    opacity: 0.85;
+
+    &::before {
+        background: linear-gradient(90deg, var(--brand-success), var(--brand-success));
+        opacity: 1;
+    }
+}
+
+.pps-signal-card--running {
+    border-color: rgba(0, 212, 255, 0.50);
+    box-shadow: 0 0 20px rgba(0, 212, 255, 0.20);
+
+    &::before {
+        background: linear-gradient(90deg, var(--brand-primary), var(--brand-secondary));
+        opacity: 1;
+        animation: pulse-border 2s infinite;
+    }
+}
+
+@keyframes pulse-border {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+}
+
+.pps-signal-card__direction-group {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.2rem;
+}
+
+.pps-signal-card__direction-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.6rem;
+    border-radius: 0.4rem;
+    font-size: var(--text-size-xxxxs);
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    border: 1px solid;
+    border-color: currentColor;
+}
+
+.pps-signal-card__barrier {
+    font-size: var(--text-size-xxs);
+    font-weight: 700;
+    color: var(--text-less-prominent);
+    font-family: var(--brand-font-monospace);
+    background: var(--general-main-1);
+    padding: 0.2rem 0.5rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--border-normal);
+}
+
+.pps-signal-card__freshness {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    margin-top: 0.6rem;
+    font-size: var(--text-size-xxxxs);
+}
+
+.pps-signal-card__freshness-badge {
+    padding: 0.2rem 0.6rem;
+    border-radius: 0.4rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border: 1px solid;
+}
+
+.pps-signal-card__freshness-badge {
+    background: rgba(0, 212, 255, 0.08);
+    color: var(--brand-primary);
+    border-color: rgba(0, 212, 255, 0.30);
+}
+
+.pps-signal-card__freshness-badge--expired {
+    background: rgba(255, 51, 102, 0.10);
+    color: var(--status-danger);
+    border-color: rgba(255, 51, 102, 0.30);
+}
+
+.pps-signal-card__strength {
+    font-weight: 700;
+    font-family: var(--brand-font-monospace);
+}
+
+.pps-signal-card__metric-value--up {
+    color: var(--brand-success);
+}
+
+.pps-signal-card__metric-value--down {
+    color: var(--status-danger);
+}
+
+.pps-signal-card__recovery {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 0.8rem;
+    background: rgba(255, 170, 0, 0.05);
+    border-radius: var(--BORDER_RADIUS_2);
+    border: 1px solid var(--border-normal);
+    margin-top: 0.4rem;
+    font-size: var(--text-size-xxs);
+}
+
+.pps-signal-card__recovery-label {
+    color: var(--text-less-prominent);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+    font-size: var(--text-size-xxxxs);
+}
+
+.pps-signal-card__recovery-config {
+    color: var(--text-prominent);
+    font-weight: 700;
+    font-family: var(--brand-font-monospace);
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.pps-signal-card__recovery-divider {
+    color: var(--text-less-prominent);
+    font-size: var(--text-size-xxxxs);
+}
+
+.pps-signal-card__run-group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.8rem;
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border-normal);
+    flex-wrap: wrap;
+}
+
+.pps-signal-card__run-btn {
+    flex: 1;
+    min-width: 120px;
+    padding: 0.8rem 1.2rem;
+    background: linear-gradient(135deg, var(--brand-primary), var(--brand-secondary));
+    border: none;
+    border-radius: var(--BORDER_RADIUS_2);
+    color: var(--text-colored-background);
+    font-weight: 800;
+    font-size: var(--text-size-sm);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    transition: all var(--duration-normal) var(--ease-out-expo);
+    box-shadow: 0 4px 15px rgba(0, 212, 255, 0.25);
+    position: relative;
+    overflow: hidden;
+
+    &:hover:not(:disabled) {
+        transform: translateY(-1px);
+        box-shadow: 0 6px 20px rgba(0, 212, 255, 0.35);
+        filter: brightness(1.1);
+    }
+
+    &:active:not(:disabled) {
+        transform: translateY(0);
+    }
+
+    &:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        filter: grayscale(0.8);
+    }
+
+    &--done {
+        background: linear-gradient(135deg, var(--brand-success), var(--brand-success));
+        box-shadow: 0 4px 15px rgba(0, 212, 255, 0.15);
+
+        &:hover {
+            transform: none;
+            box-shadow: 0 4px 15px rgba(0, 212, 255, 0.15);
+            filter: none;
+        }
+    }
+
+    &--disabled {
+        background: var(--general-main-1);
+        color: var(--text-less-prominent);
+        box-shadow: none;
+        border: 1px solid var(--border-normal);
+    }
+
+    &--running {
+        background: linear-gradient(135deg, var(--brand-primary), var(--brand-secondary));
+        animation: pulse-btn 2s infinite;
+
+        &:hover {
+            transform: none;
+            filter: none;
+        }
+    }
+}
+
+@keyframes pulse-btn {
+    0%, 100% { box-shadow: 0 4px 15px rgba(0, 212, 255, 0.25); }
+    50% { box-shadow: 0 4px 25px rgba(0, 212, 255, 0.45); }
+}
+
+.pps-signal-card__run-status {
+    font-size: var(--text-size-xxxxs);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.2rem 0.6rem;
+    border-radius: 0.4rem;
+    font-family: var(--brand-font-monospace);
+    white-space: nowrap;
+}
+
+.pps-signal-card__run-status--pending {
+    background: rgba(0, 212, 255, 0.10);
+    color: var(--brand-primary);
+    border: 1px solid rgba(0, 212, 255, 0.30);
+}
+
+.pps-signal-card__run-status--running {
+    background: rgba(0, 212, 255, 0.15);
+    color: var(--brand-primary);
+    border: 1px solid rgba(0, 212, 255, 0.50);
+    animation: pulse-status 2s infinite;
+}
+
+.pps-signal-card__run-status--completed {
+    background: rgba(0, 212, 255, 0.10);
+    color: var(--brand-success);
+    border: 1px solid rgba(0, 212, 255, 0.30);
+}
+
+.pps-signal-card__run-status--stopped {
+    background: rgba(255, 170, 0, 0.10);
+    color: var(--brand-warning);
+    border: 1px solid rgba(255, 170, 0, 0.30);
+}
+
+.pps-signal-card__run-status--error {
+    background: rgba(255, 51, 102, 0.10);
+    color: var(--status-danger);
+    border: 1px solid rgba(255, 51, 102, 0.30);
+}
+
+@keyframes pulse-status {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}

@@ -83,6 +83,7 @@ const SignalCard = ({
     } = signal;
 
     const direction = DIRECTION_CONFIG[contract_type];
+    const isOverUnder = contract_type === 'DIGITOVER' || contract_type === 'DIGITUNDER';
     const executable = isSignalExecutable(signal);
     const expired = isSignalExpired(signal);
     const age = formatAge(timestamp);
@@ -109,19 +110,21 @@ const SignalCard = ({
 
     return (
         <div
-            className={`pps-signal-card pps-signal-card--glass ${contract_type === 'DIGITOVER' || contract_type === 'DIGITUNDER' ? 'pps-signal-card--over-under' : ''}${
+            className={`pps-signal-card pps-signal-card--glass ${isOverUnder ? 'pps-signal-card--over-under' : ''}${
                 isExecuted ? ' pps-signal-card--executed' : ''
             }${isRunningSignal ? ' pps-signal-card--running' : ''}`}
         >
             <div className='pps-signal-card__header'>
                 <div className='pps-signal-card__title-group'>
                     <span className='pps-signal-card__market'>{market}</span>
-                    <div className='pps-signal-card__direction-group'>
-                        <span className='pps-signal-card__direction-badge' style={{ color: direction.color, background: direction.bg }}>
-                            {direction.label}
-                        </span>
-                        <span className='pps-signal-card__barrier'>{barrier !== null ? barrier : '—'}</span>
-                    </div>
+                    {isOverUnder && direction && (
+                        <div className='pps-signal-card__direction-group'>
+                            <span className='pps-signal-card__direction-badge' style={{ color: direction.color, background: direction.bg }}>
+                                {direction.label}
+                            </span>
+                            <span className='pps-signal-card__barrier'>{barrier !== null ? barrier : '—'}</span>
+                        </div>
+                    )}
                     <h3 className='pps-signal-card__title'>{title}</h3>
                 </div>
                 <div className='pps-signal-card__header-actions'>

@@ -25,7 +25,7 @@ export interface AuthInfo {
   expires_in: number;
   expires_at: number;
   scope: string;
-  refresh_token: string;
+  refresh_token?: string;
 }
 
 export interface DerivAccount {

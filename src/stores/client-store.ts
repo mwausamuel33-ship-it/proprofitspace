@@ -8,6 +8,7 @@ import { isMultipliersOnly, isOptionsBlocked } from '@/components/shared/common/
 import { removeCookies } from '@/components/shared/utils/storage/storage';
 import { observer as globalObserver, observer } from '@/external/bot-skeleton';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { tokenRefreshService } from '@/services/token-refresh.service';
 import { ErrorLogger } from '@/utils/error-logger';
 import { logSession } from '@/utils/auth-logger';
 import type { Balance } from '@deriv/api-types';
@@ -292,6 +293,9 @@ export default class ClientStore {
             setIsAuthorized(false);
             setAccountList([]);
             setAuthData(null);
+
+            // Stop token validation interval
+            tokenRefreshService.stopValidation();
 
             this.setIsLoggingOut(false);
 

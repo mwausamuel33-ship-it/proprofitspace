@@ -187,40 +187,19 @@ export async function exchangeCodeForTokens(params: TokenExchangeParams): Promis
 
 /**
  * Refresh an expired access token using the refresh token.
+ *
+ * Deriv third-party OAuth apps do not receive refresh tokens — only
+ * `access_token` and `expires_in`. This function always throws to signal
+ * that silent token renewal is not supported. Callers must fall back to
+ * OAuth Authorization Code + PKCE re-authentication instead.
  */
 export async function refreshAccessToken(
   refreshToken: string,
   clientId: string
 ): Promise<AuthInfo> {
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: refreshToken,
-    client_id: clientId,
-  });
-
-  const response = await fetch(`${getAuthBaseUrl()}/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-
-  if (!response.ok) {
-    clearAllAuthData();
-    throw new OAuthError(`Token refresh failed (${response.status})`);
-  }
-
-  const tokenData = await response.json();
-  const authInfo: AuthInfo = {
-    access_token: tokenData.access_token,
-    token_type: tokenData.token_type,
-    expires_in: tokenData.expires_in,
-    expires_at: tokenData.expires_at ?? Math.floor(Date.now() / 1000) + tokenData.expires_in,
-    scope: tokenData.scope,
-    refresh_token: tokenData.refresh_token,
-  };
-
-  storeAuthInfo(authInfo);
-  return authInfo;
+  throw new OAuthError(
+    'Refresh tokens are not supported for third-party OAuth apps. Re-authenticate via OAuth Authorization Code + PKCE.'
+  );
 }
 
 /**

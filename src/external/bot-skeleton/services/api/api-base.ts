@@ -159,6 +159,7 @@ class APIBase {
     onsocketclose() {
         setConnectionStatus(CONNECTION_STATUS.CLOSED);
         logWebSocket.disconnected();
+        tokenRefreshService.stopValidation();
         this.reconnectIfNotConnected();
     }
 

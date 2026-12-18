@@ -1,6 +1,18 @@
 import { useState } from 'react';
 import { TSignal } from '@/utils/signal-engine';
+import ExecutionSettings from './execution-settings';
 import './signal-card.scss';
+
+type TExecutionSettings = {
+    stake: number;
+    maxRuns: number;
+    maxRecovery: number;
+    takeProfit: number;
+    stopLoss: number;
+    martingale: number;
+    recoveryBarrier: number;
+    duration: number;
+};
 
 type TSignalCardProps = {
     title: string;
@@ -9,24 +21,45 @@ type TSignalCardProps = {
     onSave?: (signal: TSignal) => void;
     onShare?: (signal: TSignal) => void;
     onFavorite?: (signal: TSignal) => void;
-    onRun?: (signal: TSignal) => void;
+    onRun?: (signal: TSignal, settings: TExecutionSettings) => void;
     isExecuted?: boolean;
     executionStatus?: 'pending' | 'running' | 'completed' | 'stopped' | 'error';
     isRunningSignal?: boolean;
+    isDemoAccount?: boolean;
 };
 
 const SIGNAL_AGE_LIMIT_MS = 5 * 60 * 1000;
+const MIN_SAMPLE_SIZE = 20;
+const MIN_STRENGTH_FOR_EXECUTION: TSignal['strength'] = 'strong';
 
 const isSignalExpired = (signal: TSignal): boolean => Date.now() - signal.timestamp > SIGNAL_AGE_LIMIT_MS;
 
-const isSignalExecutable = (signal: TSignal): boolean => {
-    return (
-        !isSignalExpired(signal) &&
-        signal.sample_size >= 20 &&
-        (signal.strength === 'strong' || signal.strength === 'very_strong') &&
-        (signal.contract_type === 'DIGITOVER' || signal.contract_type === 'DIGITUNDER') &&
-        signal.barrier !== null
-    );
+const getExecutionEligibility = (signal: TSignal, isDemoAccount: boolean): { eligible: boolean; reasons: string[] } => {
+    const reasons: string[] = [];
+    
+    if (isSignalExpired(signal)) {
+        reasons.push('Signal expired (older than 5 minutes)');
+    }
+    if (signal.sample_size < MIN_SAMPLE_SIZE) {
+        reasons.push(`Insufficient sample size (${signal.sample_size} < ${MIN_SAMPLE_SIZE})`);
+    }
+    if (signal.strength === 'weak' || signal.strength === 'moderate') {
+        reasons.push(`Signal strength "${signal.strength}" below execution threshold (requires "strong" or "very_strong")`);
+    }
+    if (signal.contract_type === 'DIGITEVEN' || signal.contract_type === 'DIGITODD') {
+        reasons.push('Even/Odd signals execute without barrier-based recovery');
+    }
+    if (signal.barrier === null && (signal.contract_type === 'DIGITOVER' || signal.contract_type === 'DIGITUNDER')) {
+        reasons.push('No barrier defined for this signal');
+    }
+    if (isDemoAccount) {
+        reasons.push('Demo account restriction: execution disabled');
+    }
+    
+    return {
+        eligible: reasons.length === 0,
+        reasons
+    };
 };
 
 const formatAge = (timestamp: number): string => {
@@ -48,6 +81,13 @@ const DIRECTION_CONFIG: Record<string, { label: string; color: string; bg: strin
     DIGITUNDER: { label: 'UNDER', color: 'var(--brand-danger)', bg: 'rgba(255, 51, 102, 0.10)' },
 };
 
+const RISK_COLOR: Record<string, string> = {
+    low: 'var(--brand-success)',
+    medium: 'var(--brand-warning)',
+    high: 'var(--status-danger)',
+    extreme: 'var(--status-danger)',
+};
+
 const SignalCard = ({
     title,
     market,
@@ -59,9 +99,12 @@ const SignalCard = ({
     isExecuted = false,
     executionStatus,
     isRunningSignal = false,
+    isDemoAccount = false,
 }: TSignalCardProps) => {
     const [showExplanation, setShowExplanation] = useState(false);
+    const [showEligibility, setShowEligibility] = useState(false);
     const [isFavorited, setIsFavorited] = useState(false);
+    const [showSettings, setShowSettings] = useState(false);
 
     const {
         label,
@@ -84,7 +127,7 @@ const SignalCard = ({
 
     const direction = DIRECTION_CONFIG[contract_type];
     const isOverUnder = contract_type === 'DIGITOVER' || contract_type === 'DIGITUNDER';
-    const executable = isSignalExecutable(signal);
+    const eligibility = getExecutionEligibility(signal, isDemoAccount);
     const expired = isSignalExpired(signal);
     const age = formatAge(timestamp);
 
@@ -94,8 +137,17 @@ const SignalCard = ({
     };
 
     const handleRun = () => {
-        if (!executable || isExecuted || !onRun) return;
-        onRun(signal);
+        if (!eligibility.eligible || isExecuted || !onRun) return;
+        setShowSettings(true);
+    };
+
+    const handleSettingsRun = (settings: TExecutionSettings) => {
+        setShowSettings(false);
+        onRun?.(signal, settings);
+    };
+
+    const handleSettingsCancel = () => {
+        setShowSettings(false);
     };
 
     const runLabel = isExecuted
@@ -117,12 +169,24 @@ const SignalCard = ({
             <div className='pps-signal-card__header'>
                 <div className='pps-signal-card__title-group'>
                     <span className='pps-signal-card__market'>{market}</span>
-                    {isOverUnder && direction && (
+                    {(isOverUnder || contract_type === 'DIGITEVEN' || contract_type === 'DIGITODD') && (
                         <div className='pps-signal-card__direction-group'>
-                            <span className='pps-signal-card__direction-badge' style={{ color: direction.color, background: direction.bg }}>
-                                {direction.label}
-                            </span>
-                            <span className='pps-signal-card__barrier'>{barrier !== null ? barrier : '—'}</span>
+                            {isOverUnder && direction && (
+                                <>
+                                    <span className='pps-signal-card__direction-badge' style={{ color: direction.color, background: direction.bg }}>
+                                        {direction.label}
+                                    </span>
+                                    <span className='pps-signal-card__barrier'>{barrier !== null ? barrier : '—'}</span>
+                                </>
+                            )}
+                            {!isOverUnder && (
+                                <span className='pps-signal-card__direction-badge pps-signal-card__direction-badge--evenodd' style={{ 
+                                    color: contract_type === 'DIGITEVEN' ? 'var(--brand-primary)' : 'var(--brand-secondary)',
+                                    background: contract_type === 'DIGITEVEN' ? 'rgba(0, 212, 255, 0.10)' : 'rgba(124, 58, 237, 0.10)'
+                                }}>
+                                    {contract_type === 'DIGITEVEN' ? 'EVEN' : 'ODD'}
+                                </span>
+                            )}
                         </div>
                     )}
                     <h3 className='pps-signal-card__title'>{title}</h3>
@@ -186,12 +250,18 @@ const SignalCard = ({
                     <span className='pps-signal-card__metric-label'>Stake</span>
                     <span className='pps-signal-card__metric-value'>{recommended_stake.toFixed(2)}</span>
                 </div>
+                <div className='pps-signal-card__metric'>
+                    <span className='pps-signal-card__metric-label'>Risk</span>
+                    <span className='pps-signal-card__metric-value' style={{ color: RISK_COLOR[risk_level] }}>
+                        {risk_level.charAt(0).toUpperCase() + risk_level.slice(1)}
+                    </span>
+                </div>
             </div>
 
             <div className='pps-signal-card__recovery'>
                 <span className='pps-signal-card__recovery-label'>Recovery:</span>
                 <span className='pps-signal-card__recovery-config'>
-                    {contract_type === 'DIGITOVER' ? 'OVER 3' : contract_type === 'DIGITUNDER' ? 'UNDER 6' : '—'}
+                    {contract_type === 'DIGITOVER' ? 'OVER 3' : contract_type === 'DIGITUNDER' ? 'UNDER 6' : 'Not applicable (Even/Odd)'}
                     <span className='pps-signal-card__recovery-divider'>&#8226;</span>
                     Max {Math.max(recommended_max_runs, 1)} attempts
                 </span>
@@ -219,14 +289,47 @@ const SignalCard = ({
                 </div>
             )}
 
+            <button
+                className='pps-signal-card__explanation-toggle'
+                onClick={() => setShowEligibility(previous => !previous)}
+            >
+                <span>{showEligibility ? 'Hide' : 'Show'} Execution Eligibility</span>
+                <span className='pps-signal-card__explanation-arrow'>{showEligibility ? '&#9650;' : '&#9660;'}</span>
+            </button>
+
+            {showEligibility && (
+                <div className='pps-signal-card__explanation pps-signal-card__eligibility'>
+                    <p className={`pps-signal-card__eligibility-status ${eligibility.eligible ? 'eligible' : 'ineligible'}`}>
+                        {eligibility.eligible ? '✓ Eligible for execution' : '✗ Not eligible for execution'}
+                    </p>
+                    {eligibility.reasons.length > 0 && (
+                        <ul className='pps-signal-card__eligibility-reasons'>
+                            {eligibility.reasons.map((reason, i) => (
+                                <li key={i}>{reason}</li>
+                            ))}
+                        </ul>
+                    )}
+                </div>
+            )}
+
             <div className='pps-signal-card__run-group'>
-                <button
-                    className={`pps-signal-card__run-btn${isExecuted ? ' pps-signal-card__run-btn--done' : ''}${!executable ? ' pps-signal-card__run-btn--disabled' : ''}${isRunningSignal ? ' pps-signal-card__run-btn--running' : ''}`}
-                    onClick={handleRun}
-                    disabled={!executable || isExecuted || isRunningSignal}
-                >
-                    {isRunningSignal ? '&#9724;' : runLabel}
-                </button>
+                {showSettings && !isExecuted && (
+                    <ExecutionSettings
+                        signal={signal}
+                        market={market}
+                        onRun={handleSettingsRun}
+                        onCancel={handleSettingsCancel}
+                    />
+                )}
+                {!showSettings && (
+                    <button
+                        className={`pps-signal-card__run-btn${isExecuted ? ' pps-signal-card__run-btn--done' : ''}${!eligibility.eligible ? ' pps-signal-card__run-btn--disabled' : ''}${isRunningSignal ? ' pps-signal-card__run-btn--running' : ''}`}
+                        onClick={handleRun}
+                        disabled={!eligibility.eligible || isExecuted || isRunningSignal}
+                    >
+                        {isRunningSignal ? '&#9724;' : runLabel}
+                    </button>
+                )}
                 {isExecuted && executionStatus && (
                     <span className={`pps-signal-card__run-status pps-signal-card__run-status--${executionStatus}`}>
                         {executionStatus.charAt(0).toUpperCase() + executionStatus.slice(1)}
@@ -238,3 +341,4 @@ const SignalCard = ({
 };
 
 export default SignalCard;
+export type { TExecutionSettings };

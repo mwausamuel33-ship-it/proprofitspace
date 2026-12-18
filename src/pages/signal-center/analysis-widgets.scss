@@ -187,6 +187,25 @@
         color: var(--pps-muted);
     }
 
+    &__metric-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 4px 0;
+        font-size: 11px;
+    }
+
+    &__metric-label {
+        color: var(--pps-muted);
+    }
+
+    &__metric-value {
+        color: var(--pps-text);
+        font-weight: 600;
+        font-family: var(--pps-font-mono, monospace);
+        text-align: right;
+    }
+
     &__empty {
         margin: 4px 0;
         color: var(--pps-muted);

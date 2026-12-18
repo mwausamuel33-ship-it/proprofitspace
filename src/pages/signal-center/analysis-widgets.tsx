@@ -75,10 +75,28 @@ export const DigitCircles = ({ stats, current, window: win, onWindow }: {
   );
 };
 
-export type Item = { market: string; title: string; detail: string; good: boolean };
+export type Item = {
+  market: string;
+  title: string;
+  detail: string;
+  good: boolean;
+  windowAgreement: string;
+  historicalBias: string;
+  statisticalEvidence: string;
+  marketRegime: string;
+  suggestedContract: string;
+  evidenceQuality: string;
+};
 export type Suggest = { overunder: Item[]; evenodd: Item[]; matchesdiffers: Item[]; over1: Item[]; accu: Item[] };
 
-const win = (c: Candidate) => `${c.aligned}/${DEFAULT_ENGINE.windows.length} windows agree, ${c.confidence}% confidence`;
+const cdf = (z: number) => {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const d = 0.3989423 * Math.exp((-z * z) / 2);
+  const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+  return z > 0 ? 1 - p : p;
+};
+
+const fmtP = (p: number) => p < 0.001 ? '< 0.001' : p.toFixed(3);
 const top = <T,>(a: T[], n = 3) => a.slice(0, n);
 const byStrength = (a: Candidate, b: Candidate) => b.aligned - a.aligned || b.meanZ - a.meanZ;
 
@@ -88,39 +106,107 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
   const full = DEFAULT_ENGINE.windows.length;
 
   const ou = all.filter((c) => c.family === 'overunder' && c.barrier === 5).sort(byStrength);
-  const overunder = top(ou).map((c) => ({
-    market: marketName(c.market),
-    title: c.contract === 'DIGITOVER' ? 'Over 5 bias: trade Over 1 or Over 2' : 'Under 5 bias: trade Under 8 or Under 7',
-    detail: win(c), good: c.aligned === full,
-  }));
+  const overunder = top(ou).map((c) => {
+    const windowAgreement = `${c.aligned}/${full} windows agree`;
+    const historicalBias = `${(c.meanZ > 0 ? '+' : '')}${c.meanZ.toFixed(2)} z-score`;
+    const statisticalEvidence = `p ${fmtP(1 - cdf(Math.abs(c.meanZ)))} (${c.confidence}% confidence)`;
+    const marketRegime = c.recent >= c.p ? 'Momentum aligned' : 'Momentum opposed';
+    const suggestedContract = c.contract === 'DIGITOVER' ? 'Over 1, 2 or 3' : 'Under 6, 7, 8 or 9';
+    const evidenceQuality = c.aligned === full ? 'Strong' : 'Weak';
+    return {
+      market: marketName(c.market),
+      title: c.contract === 'DIGITOVER' ? 'Over 5 bias: trade Over 1 or Over 2' : 'Under 5 bias: trade Under 8 or Under 7',
+      detail: `${windowAgreement}, ${historicalBias}, ${statisticalEvidence}, ${marketRegime}`,
+      good: c.aligned === full,
+      windowAgreement,
+      historicalBias,
+      statisticalEvidence,
+      marketRegime,
+      suggestedContract,
+      evidenceQuality,
+    };
+  });
 
   const eo = all.filter((c) => c.family === 'evenodd').sort(byStrength);
   const evenodd = top(eo).map((c) => {
     const f = freqs[c.market] ?? [], tot = f.reduce((a, b) => a + b, 0) || 1;
     const topDigit = f.indexOf(Math.max(...f)), topPct = (Math.max(...f) / tot) * 100;
+    const windowAgreement = `${c.aligned}/${full} windows agree`;
+    const historicalBias = `${c.label} favoured (${c.meanZ > 0 ? '+' : ''}${c.meanZ.toFixed(2)} z)`;
+    const statisticalEvidence = `p ${fmtP(1 - cdf(Math.abs(c.meanZ)))} (${c.confidence}% confidence)`;
+    const marketRegime = c.recent >= 0.5 ? 'Recent momentum aligned' : 'Recent momentum opposed';
+    const suggestedContract = c.contract === 'DIGITEVEN' ? 'Even' : 'Odd';
+    const evidenceQuality = c.aligned === full ? 'Strong' : 'Weak';
     return {
       market: marketName(c.market),
       title: `${c.label} favoured: suggested ${topPct >= 12 ? '15+ runs' : '4-6 runs'}`,
-      detail: `${win(c)}; top digit ${topDigit} at ${topPct.toFixed(1)}%`, good: c.aligned === full,
+      detail: `${windowAgreement}, ${historicalBias}, ${statisticalEvidence}, ${marketRegime}; top digit ${topDigit} at ${topPct.toFixed(1)}%`,
+      good: c.aligned === full,
+      windowAgreement,
+      historicalBias,
+      statisticalEvidence,
+      marketRegime,
+      suggestedContract,
+      evidenceQuality,
     };
   });
 
   const md = all.filter((c) => c.family === 'matchesdiffers').sort(byStrength);
-  const matchesdiffers = top(md).map((c) => ({
-    market: marketName(c.market), title: c.label, detail: win(c), good: c.aligned === full,
-  }));
+  const matchesdiffers = top(md).map((c) => {
+    const windowAgreement = `${c.aligned}/${full} windows agree`;
+    const historicalBias = `${c.label} (${c.meanZ > 0 ? '+' : ''}${c.meanZ.toFixed(2)} z)`;
+    const statisticalEvidence = `p ${fmtP(1 - cdf(Math.abs(c.meanZ)))} (${c.confidence}% confidence)`;
+    const marketRegime = c.recent >= c.p ? 'Recent momentum aligned' : 'Recent momentum opposed';
+    const suggestedContract = c.contract === 'DIGITMATCH' ? `Match ${c.barrier}` : `Differs ${c.barrier}`;
+    const evidenceQuality = c.aligned === full ? 'Strong' : 'Weak';
+    return {
+      market: marketName(c.market),
+      title: c.label,
+      detail: `${windowAgreement}, ${historicalBias}, ${statisticalEvidence}, ${marketRegime}`,
+      good: c.aligned === full,
+      windowAgreement,
+      historicalBias,
+      statisticalEvidence,
+      marketRegime,
+      suggestedContract,
+      evidenceQuality,
+    };
+  });
 
   const o1 = all.filter((c) => c.contract === 'DIGITOVER' && c.barrier === 1).sort(byStrength);
-  const over1 = top(o1).map((c) => ({
-    market: marketName(c.market),
-    title: 'Over 1: enter on last digit 4, 7 or 9, 3 runs, recover with Over 3',
-    detail: win(c), good: c.aligned === full,
-  }));
+  const over1 = top(o1).map((c) => {
+    const windowAgreement = `${c.aligned}/${full} windows agree`;
+    const historicalBias = `Over 1 bias (${c.meanZ > 0 ? '+' : ''}${c.meanZ.toFixed(2)} z)`;
+    const statisticalEvidence = `p ${fmtP(1 - cdf(Math.abs(c.meanZ)))} (${c.confidence}% confidence)`;
+    const marketRegime = c.recent >= c.p ? 'Momentum aligned' : 'Momentum opposed';
+    const suggestedContract = 'Over 1 (entry on 4,7,9)';
+    const evidenceQuality = c.aligned === full ? 'Strong' : 'Weak';
+    return {
+      market: marketName(c.market),
+      title: 'Over 1: enter on last digit 4, 7 or 9, 3 runs, recover with Over 3',
+      detail: `${windowAgreement}, ${historicalBias}, ${statisticalEvidence}, ${marketRegime}`,
+      good: c.aligned === full,
+      windowAgreement,
+      historicalBias,
+      statisticalEvidence,
+      marketRegime,
+      suggestedContract,
+      evidenceQuality,
+    };
+  });
 
   const calm = markets.map((m) => ({ m, c: acc.calm(m) })).filter((x) => x.c).sort((a, b) => b.c!.score - a.c!.score);
   const accu = top(calm).map((x) => ({
-    market: marketName(x.m), title: 'Calmest market for accumulators',
-    detail: `calm ${x.c!.score}/100${x.c!.spike ? ' (recent spike - wait)' : ''}`, good: !!x.c!.ok,
+    market: marketName(x.m),
+    title: 'Calmest market for accumulators',
+    detail: `calm ${x.c!.score}/100${x.c!.spike ? ' (recent spike - wait)' : ''}`,
+    good: !!x.c!.ok,
+    windowAgreement: 'N/A',
+    historicalBias: 'N/A',
+    statisticalEvidence: `Calm score: ${x.c!.score}/100`,
+    marketRegime: x.c!.spike ? 'Recent spike detected' : 'Calm regime',
+    suggestedContract: 'Accumulator',
+    evidenceQuality: x.c!.ok ? 'Strong' : 'Weak',
   }));
 
   return { overunder, evenodd, matchesdiffers, over1, accu };
@@ -182,10 +268,35 @@ const Group = ({ title, note, items }: { title: string; note: string; items: Ite
       <div key={i} className='pps-sugg__item'>
         <div className='pps-sugg__head'>
           <b>{it.market}</b>
-          <span className={cx('pps-sugg__badge', it.good && 'is-strong')}>{it.good ? 'Strong' : 'Weak'}</span>
+          <span className={cx('pps-sugg__badge', it.good && 'is-strong')}>{it.evidenceQuality === 'Strong' ? 'Strong' : 'Weak'}</span>
         </div>
         <div className='pps-sugg__what'>{it.title}</div>
-        <div className='pps-sugg__why'>{it.detail}</div>
+        <div className='pps-sugg__why'>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Window agreement:</span>
+            <span className='pps-sugg__metric-value'>{it.windowAgreement}</span>
+          </div>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Historical bias:</span>
+            <span className='pps-sugg__metric-value'>{it.historicalBias}</span>
+          </div>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Statistical evidence:</span>
+            <span className='pps-sugg__metric-value'>{it.statisticalEvidence}</span>
+          </div>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Market regime:</span>
+            <span className='pps-sugg__metric-value'>{it.marketRegime}</span>
+          </div>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Suggested contract:</span>
+            <span className='pps-sugg__metric-value'>{it.suggestedContract}</span>
+          </div>
+          <div className='pps-sugg__metric-row'>
+            <span className='pps-sugg__metric-label'>Evidence quality:</span>
+            <span className='pps-sugg__metric-value'>{it.evidenceQuality}</span>
+          </div>
+        </div>
       </div>
     ))}
   </div>
@@ -196,12 +307,12 @@ export const MarketSuggestions = () => {
   const { data, status } = useSuggestions();
   return (
     <div className='pps-sugg'>
-      <p className='pps-sugg__note'>{status}. Strong means all {DEFAULT_ENGINE.windows.length} windows (50 to 1000 ticks) favour it.</p>
+      <p className='pps-sugg__note'>{status}. Strong means all {DEFAULT_ENGINE.windows.length} windows (50 to 1000 ticks) favour it with aligned evidence.</p>
       {!data && <p className='pps-sugg__empty'>Analysing Volatility, 1s Volatility and Jump markets...</p>}
       {data && (
         <div className='pps-sugg__grid'>
-          <Group title='Over / Under' note='Safer Over 1-2 / Under 8-7 picks' items={data.overunder} />
-          <Group title='Even / Odd' note='Run count follows your AI Trade rule' items={data.evenodd} />
+          <Group title='Over / Under' note='Safer Over 1-2 / Under 8-7 picks based on barrier 5 bias' items={data.overunder} />
+          <Group title='Even / Odd' note='Run count based on signal strength' items={data.evenodd} />
           <Group title='Matches / Differs' note='Digit all windows favour or avoid' items={data.matchesdiffers} />
           <Group title='Over 1 entry bot' note='Entry on last digit 4, 7 or 9' items={data.over1} />
           <Group title='Accumulators' note='Calm markets, no recent spike' items={data.accu} />

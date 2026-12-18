@@ -249,6 +249,163 @@
     }
 }
 
+/* Execution Monitor Styles */
+.pps-analysis-tool__execution-monitors {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 1.2rem;
+    margin-top: 1.2rem;
+}
+
+.pps-analysis-tool__execution-monitor {
+    background: var(--glass-bg);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    border: 1px solid var(--glass-border);
+    border-radius: var(--glass-radius);
+    padding: 1.2rem;
+    animation: fade-in-up var(--duration-normal) var(--ease-out-expo);
+}
+
+.pps-analysis-tool__execution-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+    padding-bottom: 0.8rem;
+    border-bottom: 1px solid var(--border-normal);
+}
+
+.pps-analysis-tool__execution-label {
+    font-size: var(--text-size-xxxxs);
+    color: var(--text-less-prominent);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+}
+
+.pps-analysis-tool__execution-running {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    margin-bottom: 1rem;
+}
+
+.pps-analysis-tool__execution-dot {
+    width: 0.6rem;
+    height: 0.6rem;
+    background: var(--brand-primary);
+    border-radius: 50%;
+    animation: pps-pulse 2s infinite;
+}
+
+.pps-analysis-tool__execution-stop {
+    margin-left: auto;
+    padding: 0.5rem 1.2rem;
+    background: rgba(255, 51, 102, 0.10);
+    border: 1px solid rgba(255, 51, 102, 0.30);
+    border-radius: var(--BORDER_RADIUS_2);
+    color: var(--status-danger);
+    font-size: var(--text-size-xs);
+    font-weight: 700;
+    cursor: pointer;
+    transition: all var(--duration-fast) var(--ease-out-expo);
+
+    &:hover {
+        background: rgba(255, 51, 102, 0.20);
+        border-color: rgba(255, 51, 102, 0.50);
+    }
+}
+
+.pps-analysis-tool__execution-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+    gap: 0.8rem;
+    margin-bottom: 1rem;
+}
+
+.pps-analysis-tool__stat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.6rem;
+    background: var(--general-main-1);
+    border-radius: var(--BORDER_RADIUS_2);
+    border: 1px solid var(--border-normal);
+}
+
+.pps-analysis-tool__stat-label {
+    font-size: var(--text-size-xxxxs);
+    color: var(--text-less-prominent);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+}
+
+.pps-analysis-tool__stat-value {
+    font-size: var(--text-size-sm);
+    font-weight: 800;
+    color: var(--text-prominent);
+    font-family: var(--brand-font-monospace);
+}
+
+.pps-analysis-tool__stat-value--win {
+    color: var(--brand-success);
+}
+
+.pps-analysis-tool__stat-value--loss {
+    color: var(--status-danger);
+}
+
+.pps-analysis-tool__stat-value--positive {
+    color: var(--brand-success);
+}
+
+.pps-analysis-tool__stat-value--negative {
+    color: var(--status-danger);
+}
+
+.pps-analysis-tool__execution-settings-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    padding: 0.8rem;
+    background: rgba(0, 212, 255, 0.05);
+    border-radius: var(--BORDER_RADIUS_2);
+    border: 1px solid rgba(0, 212, 255, 0.15);
+    font-size: var(--text-size-xxxxs);
+    color: var(--text-general);
+    margin-bottom: 0.8rem;
+
+    span {
+        background: var(--general-main-1);
+        padding: 0.2rem 0.6rem;
+        border-radius: 0.3rem;
+        border: 1px solid var(--border-normal);
+    }
+}
+
+.pps-analysis-tool__execution-error {
+    font-size: var(--text-size-xxs);
+    color: var(--status-danger);
+    padding: 0.6rem;
+    background: rgba(255, 51, 102, 0.10);
+    border-radius: var(--BORDER_RADIUS_2);
+    border: 1px solid rgba(255, 51, 102, 0.20);
+}
+
+@keyframes fade-in-up {
+    from {
+        opacity: 0;
+        transform: translateY(12px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
 .pps-digit-item {
     display: flex;
     flex-direction: column;

@@ -1,9 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
 import { load } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
-import { TSignal } from '@/utils/signal-engine';
+import { Signal, Candidate } from '@/pages/signal-center/signal-engine';
 import overUnderSignalBotXml from '@/xml/over-under-signal-bot.xml';
 import evenOddSignalBotXml from '@/xml/even-odd-signal-bot.xml';
+import matchDiffersSignalBotXml from '@/xml/match-differs-signal-bot.xml';
+import over1EntryBotXml from '@/xml/over1-entry-bot.xml';
 
 export type TSignalExecutionState = {
     signalId: string;
@@ -18,6 +20,25 @@ export type TSignalExecutionState = {
     losses?: number;
     profitLoss?: number;
     recoveryAttempts?: number;
+};
+
+export type TSignal = {
+    id: string;
+    timestamp: number;
+    expiresAt: number;
+    market: string;
+    family: 'overunder' | 'evenodd' | 'matchesdiffers' | 'over1' | 'accumulator';
+    contract: string;
+    barrier?: number;
+    label: string;
+    trigger: { contract: string; barrier?: number; label: string };
+    confidence: number;
+    z: number;
+    expected: number;
+    reasons: string[];
+    sample_size?: number;
+    strength?: 'weak' | 'moderate' | 'strong' | 'very_strong';
+    recommended_stake?: number;
 };
 
 export type TSignalBotRunner = {
@@ -53,15 +74,25 @@ const isSignalFresh = (signal: TSignal): boolean => {
 };
 
 const isSignalValid = (signal: TSignal): boolean => {
+    // signal from signal-engine.ts uses `contract` property
+    const contract = signal.contract;
     if (signal.sample_size < MIN_SAMPLE_SIZE) return false;
     if (signal.strength === 'weak' || signal.strength === 'moderate') return false;
     
-    if (signal.contract_type === 'DIGITOVER' || signal.contract_type === 'DIGITUNDER') {
-        return signal.barrier !== null;
+    if (contract === 'DIGITOVER' || contract === 'DIGITUNDER') {
+        return signal.barrier !== null && signal.barrier !== undefined;
     }
     
-    if (signal.contract_type === 'DIGITEVEN' || signal.contract_type === 'DIGITODD') {
+    if (contract === 'DIGITEVEN' || contract === 'DIGITODD') {
         return true;
+    }
+    
+    if (contract === 'DIGITMATCH' || contract === 'DIGITDIFF') {
+        return signal.barrier !== null && signal.barrier !== undefined;
+    }
+    
+    if (contract === 'DIGITOVER' && signal.family === 'over1') {
+        return true; // Over 1 entry bot always uses barrier 1
     }
     
     return false;
@@ -75,7 +106,7 @@ const setNum = (xml: string, id: string, val: number | string): string => {
 };
 
 const patchOverUnderXml = (xml: string, signal: TSignal, market: string, options: TRunOptions): string => {
-    const isOver = signal.contract_type === 'DIGITOVER';
+    const isOver = signal.contract === 'DIGITOVER';
     const side = isOver ? 0 : 1;
     const barrier = signal.barrier ?? 5;
     const recoveryBarrier = isOver ? options.recoveryBarrier ?? 3 : options.recoveryBarrier ?? 6;
@@ -107,7 +138,7 @@ const patchOverUnderXml = (xml: string, signal: TSignal, market: string, options
     x = x.replace(/(<variable id="v_signal_ts">)[^<]*/, `$1${signal.timestamp}`);
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
-    x = x.replace(/(id="opt_dur_shadow">\\s*<field name="NUM">)[^<]*/, `$1${duration}`);
+    x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
     x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
     x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$1${barrier}`);
 
@@ -121,7 +152,7 @@ const patchOverUnderXml = (xml: string, signal: TSignal, market: string, options
 };
 
 const patchEvenOddXml = (xml: string, signal: TSignal, market: string, options: TRunOptions): string => {
-    const isEven = signal.contract_type === 'DIGITEVEN';
+    const isEven = signal.contract === 'DIGITEVEN';
     const side = isEven ? 0 : 1;
     const stake = round2(options.stake);
     const maxRuns = options.maxRuns;
@@ -147,7 +178,7 @@ const patchEvenOddXml = (xml: string, signal: TSignal, market: string, options: 
     x = x.replace(/(<variable id="v_signal_ts">)[^<]*/, `$1${signal.timestamp}`);
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
-    x = x.replace(/(id="opt_dur_shadow">\\s*<field name="NUM">)[^<]*/, `$1${duration}`);
+    x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
     x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
 
     if (isEven) {
@@ -155,6 +186,91 @@ const patchEvenOddXml = (xml: string, signal: TSignal, market: string, options: 
     } else {
         x = x.replace(/<field name="PURCHASE_LIST">DIGITEVEN<\/field>/g, '<field name="PURCHASE_LIST">DIGITODD</field>');
     }
+
+    return x;
+};
+
+const patchMatchDiffersXml = (xml: string, signal: TSignal, market: string, options: TRunOptions): string => {
+    const isMatch = signal.contract === 'DIGITMATCH';
+    const side = isMatch ? 0 : 1;
+    const digit = signal.barrier ?? 0;
+    const stake = round2(options.stake);
+    const maxRuns = options.maxRuns;
+    const takeProfit = round2(options.takeProfit);
+    const stopLoss = round2(options.stopLoss);
+    const martingale = options.martingale;
+    const duration = options.duration;
+
+    let x = xml.replace(/(<field name="SYMBOL_LIST">)[^<]*/, `$1${market}`);
+
+    x = setNum(x, 'init_stake_num', stake);
+    x = setNum(x, 'init_tp_num', takeProfit);
+    x = setNum(x, 'init_sl_num', stopLoss);
+    x = setNum(x, 'init_mart_num', martingale);
+    x = setNum(x, 'init_digit_num', digit);
+    x = setNum(x, 'init_side_num', side);
+    x = setNum(x, 'init_max_runs_num', maxRuns);
+    x = setNum(x, 'init_runs_num', 0);
+    x = setNum(x, 'init_mode_num', 0);
+    x = setNum(x, 'init_loss_num', 0);
+    x = setNum(x, 'init_dur_num', duration);
+
+    x = x.replace(/(<variable id="v_signal_id">)[^<]*/, `$1${signal.timestamp.toString()}`);
+    x = x.replace(/(<variable id="v_signal_ts">)[^<]*/, `$1${signal.timestamp}`);
+    x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
+
+    x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
+    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$1${digit}`);
+
+    if (isMatch) {
+        x = x.replace(/<field name="PURCHASE_LIST">DIGITDIFF<\/field>/g, '<field name="PURCHASE_LIST">DIGITMATCH</field>');
+    } else {
+        x = x.replace(/<field name="PURCHASE_LIST">DIGITMATCH<\/field>/g, '<field name="PURCHASE_LIST">DIGITDIFF</field>');
+    }
+
+    return x;
+};
+
+const patchOver1EntryBotXml = (xml: string, signal: TSignal, market: string, options: TRunOptions): string => {
+    const stake = round2(options.stake);
+    const maxRuns = options.maxRuns;
+    const maxRecovery = options.maxRecovery;
+    const takeProfit = round2(options.takeProfit);
+    const stopLoss = round2(options.stopLoss);
+    const martingale = options.martingale;
+    const recoveryBarrier = options.recoveryBarrier ?? 3;
+    const duration = options.duration;
+    const entryDigits = '4,7,9';
+
+    let x = xml.replace(/(<field name="SYMBOL_LIST">)[^<]*/, `$1${market}`);
+
+    x = setNum(x, 'init_stake_num', stake);
+    x = setNum(x, 'init_tp_num', takeProfit);
+    x = setNum(x, 'init_sl_num', stopLoss);
+    x = setNum(x, 'init_mart_num', martingale);
+    x = setNum(x, 'init_side_num', 0); // Over
+    x = setNum(x, 'init_barrier_num', 1); // Entry barrier: Over 1
+    x = setNum(x, 'init_rec_barrier_num', recoveryBarrier); // Recovery barrier: Over 3
+    x = setNum(x, 'init_max_rec_num', maxRecovery);
+    x = setNum(x, 'init_runs_num', 0);
+    x = setNum(x, 'init_max_runs_num', maxRuns);
+    x = setNum(x, 'init_mode_num', 0);
+    x = setNum(x, 'init_loss_num', 0);
+    x = setNum(x, 'init_dur_num', duration);
+    x = x.replace(/(<variable id="v_entry_digits">)[^<]*/, `$1${entryDigits}`);
+    x = x.replace(/(<variable id="v_waiting_for_entry">)[^<]*/, `$1true`);
+
+    x = x.replace(/(<variable id="v_signal_id">)[^<]*/, `$1${signal.timestamp.toString()}`);
+    x = x.replace(/(<variable id="v_signal_ts">)[^<]*/, `$1${signal.timestamp}`);
+    x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
+
+    x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
+    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$11`);
+
+    // Ensure PURCHASE_LIST is DIGITOVER for both normal and recovery
+    x = x.replace(/<field name="PURCHASE_LIST">DIGITUNDER<\/field>/g, '<field name="PURCHASE_LIST">DIGITOVER</field>');
 
     return x;
 };
@@ -177,10 +293,19 @@ export const useSignalBotRunner = (): TSignalBotRunner => {
 
     const runSignal = useCallback(
         async (signal: TSignal, market: string, options: TRunOptions): Promise<void> => {
-            const signalId = String(signal.timestamp);
+            // Stable identity: same market + contract + barrier = same recommendation.
+            // No timestamp — that would make every ID unique and defeat duplicate prevention.
+            const signalId = `${market}-${signal.contract}-${signal.barrier ?? 0}`;
+
+            if (signal.family === 'accumulator') {
+                throw new Error('Unsupported contract type: accumulators are not supported for one-shot signal execution.');
+            }
 
             if (executions.has(signalId)) {
-                throw new Error(`Signal ${signalId} has already been executed.`);
+                const existing = executions.get(signalId);
+                if (existing && (existing.status === 'pending' || existing.status === 'running')) {
+                    throw new Error(`Signal ${signalId} is already pending or running.`);
+                }
             }
 
             if (!isSignalFresh(signal)) {
@@ -213,10 +338,21 @@ export const useSignalBotRunner = (): TSignalBotRunner => {
             activeRef.current = signalId;
 
             try {
-                const isOverUnder = signal.contract_type === 'DIGITOVER' || signal.contract_type === 'DIGITUNDER';
-                const xml = isOverUnder
-                    ? patchOverUnderXml(overUnderSignalBotXml as string, signal, market, options)
-                    : patchEvenOddXml(evenOddSignalBotXml as string, signal, market, options);
+                let xml: string;
+                const contract = signal.contract;
+
+                // Over 1 entry bot must be routed BEFORE the generic DIGITOVER O/U branch.
+                if (signal.family === 'over1' && contract === 'DIGITOVER') {
+                    xml = patchOver1EntryBotXml(over1EntryBotXml as string, signal, market, options);
+                } else if (contract === 'DIGITOVER' || contract === 'DIGITUNDER') {
+                    xml = patchOverUnderXml(overUnderSignalBotXml as string, signal, market, options);
+                } else if (contract === 'DIGITEVEN' || contract === 'DIGITODD') {
+                    xml = patchEvenOddXml(evenOddSignalBotXml as string, signal, market, options);
+                } else if (contract === 'DIGITMATCH' || contract === 'DIGITDIFF') {
+                    xml = patchMatchDiffersXml(matchDiffersSignalBotXml as string, signal, market, options);
+                } else {
+                    throw new Error(`Unsupported contract type: ${contract}`);
+                }
 
                 const workspace = await (async () => {
                     if (!window.location.hash.includes('bot_builder')) {

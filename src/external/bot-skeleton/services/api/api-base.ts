@@ -174,7 +174,52 @@ class APIBase {
         this.reconnectIfNotConnected();
     }
 
-    async init(force_create_connection = false) {
+    private _initPromise: Promise<void> | null = null;
+    private _initQueued = false;
+    private _socketCleanup: (() => void) | null = null;
+
+    private _detachSocketListeners() {
+        this._socketCleanup?.();
+        this._socketCleanup = null;
+    }
+
+    private _attachSocketListeners(api: any) {
+        const conn = api?.connection;
+        if (!conn) return;
+        // Ignore events from any socket that is no longer the current one.
+        const onOpen = () => {
+            if (this.api === api) this.onsocketopen();
+        };
+        const onClose = () => {
+            if (this.api === api) this.onsocketclose();
+        };
+        conn.addEventListener('open', onOpen);
+        conn.addEventListener('close', onClose);
+        this._socketCleanup = () => {
+            conn.removeEventListener('open', onOpen);
+            conn.removeEventListener('close', onClose);
+        };
+    }
+
+    // Only one init at a time. Callers arriving mid-init share the in-flight promise;
+    // if the account changed meanwhile, one follow-up forced init runs afterwards.
+    async init(force_create_connection = false): Promise<void> {
+        if (this._initPromise) {
+            this._initQueued = this._initQueued || force_create_connection;
+            return this._initPromise;
+        }
+        const startedAccount = getAccountId();
+        this._initPromise = this._doInit(force_create_connection).finally(() => {
+            this._initPromise = null;
+        });
+        await this._initPromise;
+        if (this._initQueued) {
+            this._initQueued = false;
+            if (getAccountId() !== startedAccount) await this.init(true);
+        }
+    }
+
+    private async _doInit(force_create_connection = false) {
         this.toggleRunButton(true);
 
         if (this.api) {
@@ -188,17 +233,15 @@ class APIBase {
 
         if (!this.api || this.api?.connection.readyState !== 1 || force_create_connection) {
             if (this.api?.connection) {
+                this._detachSocketListeners();
                 ApiHelpers.disposeInstance();
                 setConnectionStatus(CONNECTION_STATUS.CLOSED);
                 this.api.disconnect();
-                this.api.connection.removeEventListener('open', this.onsocketopen.bind(this));
-                this.api.connection.removeEventListener('close', this.onsocketclose.bind(this));
             }
 
             this.api = await generateDerivApiInstance();
 
-            this.api?.connection.addEventListener('open', this.onsocketopen.bind(this));
-            this.api?.connection.addEventListener('close', this.onsocketclose.bind(this));
+            this._attachSocketListeners(this.api);
 
             // Store the current account ID used for this WebSocket connection
             // This will be used to check if we need to regenerate the connection when the tab becomes active
@@ -256,7 +299,7 @@ class APIBase {
     }
 
     reconnectIfNotConnected = () => {
-        if (this.is_reconnecting) return;
+        if (this.is_reconnecting || this._initPromise) return;
 
         const readyState = this.api?.connection?.readyState;
         // Only reconnect if fully closed (3). CLOSING (2) is transient.
@@ -295,7 +338,7 @@ class APIBase {
         setTimeout(() => {
             this.is_reconnecting = false;
             // Only reconnect if still closed
-            if (this.api?.connection?.readyState === 3) {
+            if (!this._initPromise && this.api?.connection?.readyState === 3) {
                 this.init(true);
             }
         }, delay);

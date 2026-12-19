@@ -65,10 +65,15 @@ export const generateDerivApiInstance = async (forceNew = false) => {
             // Await the async getSocketURL() function
             const wsURL = await getSocketURL();
 
-            // Check if URL changed (account switch scenario)
-            if (currentWebSocketURL && currentWebSocketURL !== wsURL) {
-                console.log('[DerivAPI] WebSocket URL changed, clearing old instance');
-                clearDerivApiInstance();
+            // OTP URLs are single-use and differ on every call, so comparing URLs says
+            // nothing about an account switch. If another caller already produced a live
+            // socket while we were fetching our OTP, reuse it instead of killing it.
+            if (derivApiInstance) {
+                const liveState = derivApiInstance.connection?.readyState;
+                if (liveState === WebSocket.CONNECTING || liveState === WebSocket.OPEN) {
+                    console.log('[DerivAPI] Live socket appeared during OTP fetch, reusing it');
+                    return derivApiInstance;
+                }
             }
 
             currentWebSocketURL = wsURL;
@@ -107,15 +112,18 @@ export const generateDerivApiInstance = async (forceNew = false) => {
             derivApiPromise = null;
             derivApiInstance = null;
             throw error;
-        } finally {
-            // Clear the promise after a short delay to allow reuse during concurrent calls
-            setTimeout(() => {
-                derivApiPromise = null;
-            }, 100);
         }
     })();
 
-    return derivApiPromise;
+    // Release the shared promise shortly after it settles, but never clear a newer one.
+    const created = derivApiPromise;
+    const release = () =>
+        setTimeout(() => {
+            if (derivApiPromise === created) derivApiPromise = null;
+        }, 100);
+    created.then(release, release);
+
+    return created;
 };
 
 export const getLoginId = () => {

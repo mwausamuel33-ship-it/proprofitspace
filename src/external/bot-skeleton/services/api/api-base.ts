@@ -176,6 +176,7 @@ class APIBase {
 
     private _initPromise: Promise<void> | null = null;
     private _initQueued = false;
+    private _socketAccountId = '';
     private _socketCleanup: (() => void) | null = null;
 
     private _detachSocketListeners() {
@@ -246,7 +247,11 @@ class APIBase {
             this.reconnection_attempts = 0;
         }
 
-        if (!this.api || this.api?.connection.readyState !== 1 || force_create_connection) {
+        // A forced init is only needed on account switch or after a drop. If the current
+        // socket is already OPEN for this account, keep it (each rebuild burns a single-use OTP).
+        const sameAccountOpen =
+            this.api?.connection?.readyState === 1 && this._socketAccountId === (getAccountId() || '');
+        if (!this.api || this.api?.connection.readyState !== 1 || (force_create_connection && !sameAccountOpen)) {
             if (this.api?.connection) {
                 this._detachSocketListeners();
                 ApiHelpers.disposeInstance();
@@ -257,6 +262,7 @@ class APIBase {
             this.api = await generateDerivApiInstance();
 
             this._attachSocketListeners(this.api);
+            this._socketAccountId = getAccountId() || '';
 
             // Store the current account ID used for this WebSocket connection
             // This will be used to check if we need to regenerate the connection when the tab becomes active

@@ -190,7 +190,9 @@ class APIBase {
         const onOpen = () => {
             if (this.api === api) this.onsocketopen();
         };
-        const onClose = () => {
+        const onClose = (e?: any) => {
+            // eslint-disable-next-line no-console
+            console.warn('[APIBase] socket close', { code: e?.code, reason: e?.reason, wasClean: e?.wasClean, current: this.api === api });
             if (this.api === api) this.onsocketclose();
         };
         conn.addEventListener('open', onOpen);

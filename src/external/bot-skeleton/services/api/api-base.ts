@@ -197,6 +197,19 @@ class APIBase {
         };
         conn.addEventListener('open', onOpen);
         conn.addEventListener('close', onClose);
+        // The socket may already be open (or closed) by the time we attach, in which
+        // case the event will never fire. Sync state from readyState instead.
+        // eslint-disable-next-line no-console
+        console.warn('[APIBase] listeners attached, readyState =', conn.readyState);
+        if (conn.readyState === 1) {
+            queueMicrotask(() => {
+                if (this.api === api) this.onsocketopen();
+            });
+        } else if (conn.readyState === 3) {
+            queueMicrotask(() => {
+                if (this.api === api) this.onsocketclose();
+            });
+        }
         this._socketCleanup = () => {
             conn.removeEventListener('open', onOpen);
             conn.removeEventListener('close', onClose);

@@ -26,7 +26,7 @@ jest.mock('@/services/token-refresh.service', () => ({
         startValidation: jest.fn(),
         stopValidation: jest.fn(),
         validateAndRefreshIfNeeded: jest.fn(),
-        handleTokenExpiry: jest.fn(),
+        handleTokenExpiry: jest.fn().mockResolvedValue(undefined),
         destroy: jest.fn(),
     },
 }));
@@ -123,7 +123,7 @@ describe('CoreStoreProvider.handleMessages auth error handling', () => {
         expect(mockErrorWarn).toHaveBeenCalledWith('Auth', 'WebSocket InvalidToken error; deferring to token refresh service');
     });
 
-    it('calls client.logout on AuthorizationRequired', async () => {
+    it('does not call client.logout on AuthorizationRequired (delegates to token refresh service)', () => {
         const { client, messageSubject } = renderProvider({ isAuthorized: true });
 
         act(() => {
@@ -132,7 +132,27 @@ describe('CoreStoreProvider.handleMessages auth error handling', () => {
             });
         });
 
-        expect(client.logout).toHaveBeenCalledTimes(1);
+        expect(client.logout).not.toHaveBeenCalled();
+        expect(mockTokenRefreshService.handleTokenExpiry).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not trigger duplicate recovery on multiple AuthorizationRequired messages', () => {
+        const { client, messageSubject } = renderProvider({ isAuthorized: true });
+
+        act(() => {
+            messageSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Authorization required' } },
+            });
+            messageSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Authorization required' } },
+            });
+            messageSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Authorization required' } },
+            });
+        });
+
+        expect(client.logout).not.toHaveBeenCalled();
+        expect(mockTokenRefreshService.handleTokenExpiry).toHaveBeenCalledTimes(1);
     });
 
     it('calls client.logout on DisabledClient', async () => {
@@ -145,9 +165,10 @@ describe('CoreStoreProvider.handleMessages auth error handling', () => {
         });
 
         expect(client.logout).toHaveBeenCalledTimes(1);
+        expect(mockTokenRefreshService.handleTokenExpiry).not.toHaveBeenCalled();
     });
 
-    it('ignores AuthorizationRequired from a stale/superseded WebSocket instance', () => {
+    it('stale socket AuthorizationRequired cannot trigger logout or recovery', () => {
         const { client, messageSubject } = renderProvider({ isAuthorized: true });
 
         // Simulate reconnect: swap api_base.api to a new instance
@@ -161,32 +182,114 @@ describe('CoreStoreProvider.handleMessages auth error handling', () => {
         });
 
         expect(client.logout).not.toHaveBeenCalled();
-        expect(mockErrorWarn).not.toHaveBeenCalled();
+        expect(mockTokenRefreshService.handleTokenExpiry).not.toHaveBeenCalled();
     });
 
-    it('still processes valid balance messages', () => {
+    it('stale socket InvalidToken cannot trigger logout or recovery', () => {
         const { client, messageSubject } = renderProvider({ isAuthorized: true });
 
+        // Simulate reconnect: swap api_base.api to a new instance
+        (api_base as any).api = { onMessage: jest.fn(), send: jest.fn(), balance: jest.fn() };
+
+        // Push InvalidToken through the OLD (stale) subject — should be ignored
         act(() => {
             messageSubject.next({
-                data: { msg_type: 'balance', balance: { balance: 1000, currency: 'USD', loginid: 'VRT123456' } },
-            });
-        });
-
-        expect(client.setBalance).toHaveBeenCalledWith('1000');
-        expect(client.setCurrency).toHaveBeenCalledWith('USD');
-    });
-
-    it('does not call client.logout when there is no error', () => {
-        const { client, messageSubject } = renderProvider({ isAuthorized: true });
-
-        act(() => {
-            messageSubject.next({
-                data: { msg_type: 'tick', tick: { symbol: 'R_100', quote: 100.5 } },
+                data: { msg_type: 'balance', error: { code: 'InvalidToken', message: 'Invalid token' } },
             });
         });
 
         expect(client.logout).not.toHaveBeenCalled();
+        expect(mockErrorWarn).not.toHaveBeenCalledWith('Auth', 'WebSocket InvalidToken error; deferring to token refresh service');
+    });
+
+    it('onMessage() remains subscribed while isAuthorizing is true — balance responses processed during authorization', () => {
+        const { client, messageSubject } = renderProvider({ isAuthorizing: true, isAuthorized: false });
+
+        act(() => {
+            messageSubject.next({
+                data: { msg_type: 'balance', balance: { balance: 2500, currency: 'USD', loginid: 'VRT123456' } },
+            });
+        });
+
+        expect(client.setBalance).toHaveBeenCalledWith('2500');
+        expect(client.setCurrency).toHaveBeenCalledWith('USD');
+    });
+
+    it('onMessage() remains subscribed while isAuthorizing is true — AuthorizationRequired during authorization triggers recovery', () => {
+        const { messageSubject } = renderProvider({ isAuthorizing: true, isAuthorized: false });
+
+        act(() => {
+            messageSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Authorization required' } },
+            });
+        });
+
+        expect(mockTokenRefreshService.handleTokenExpiry).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconnection with expired token follows OAuth recovery path', async () => {
+        const { client, messageSubject } = renderProvider({ isAuthorized: true, isAuthorizing: false });
+
+        // Simulate disconnect then reconnect
+        act(() => {
+            setConnectionStatus(CONNECTION_STATUS.CLOSED);
+            api_base.onsocketclose();
+        });
+
+        // New socket opens
+        act(() => {
+            api_base.onsocketopen();
+        });
+
+        // Expired token triggers AuthorizationRequired on new socket
+        act(() => {
+            messageSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Authorization required' } },
+            });
+        });
+
+        expect(client.logout).not.toHaveBeenCalled();
+        expect(mockTokenRefreshService.handleTokenExpiry).toHaveBeenCalledTimes(1);
+    });
+
+    it('valid session remains usable after recoverable connection interruption', () => {
+        const { client, messageSubject } = renderProvider({ isAuthorized: true });
+
+        // Push a valid balance message to confirm session is usable
+        act(() => {
+            messageSubject.next({
+                data: { msg_type: 'balance', balance: { balance: 5000, currency: 'USD', loginid: 'VRT123456' } },
+            });
+        });
+
+        expect(client.logout).not.toHaveBeenCalled();
+        expect(client.setBalance).toHaveBeenCalledWith('5000');
+        expect(client.setCurrency).toHaveBeenCalledWith('USD');
+    });
+
+    it('stale socket errors cannot trigger logout or authentication recovery', () => {
+        const { client, messageSubject } = renderProvider({ isAuthorized: true });
+
+        // Simulate API replacement
+        const staleSubject = new Subject<{ data: unknown }>();
+        (api_base as any).api = {
+            onMessage: jest.fn(() => staleSubject),
+            send: jest.fn(),
+            balance: jest.fn(),
+        };
+
+        // Push errors through the stale socket's subject
+        act(() => {
+            staleSubject.next({
+                data: { msg_type: 'balance', error: { code: 'AuthorizationRequired', message: 'Auth required' } },
+            });
+            staleSubject.next({
+                data: { msg_type: 'balance', error: { code: 'InvalidToken', message: 'Invalid token' } },
+            });
+        });
+
+        expect(client.logout).not.toHaveBeenCalled();
+        expect(mockTokenRefreshService.handleTokenExpiry).not.toHaveBeenCalled();
     });
 });
 

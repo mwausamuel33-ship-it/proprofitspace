@@ -69,6 +69,8 @@ class APIBase {
     reconnection_attempts: number = 0;
     is_reconnecting = false;
     private _authorizingLock = false;
+    private _lockOwnerApi: typeof api_base.api | null = null;
+    private _authorizationGeneration = 0;
 
     // Constants for timeouts - extracted magic numbers for better maintainability
     private readonly ACTIVE_SYMBOLS_TIMEOUT_MS = 10000; // 10 seconds
@@ -161,6 +163,13 @@ class APIBase {
         setConnectionStatus(CONNECTION_STATUS.CLOSED);
         logWebSocket.disconnected();
         tokenRefreshService.stopValidation();
+        // Invalidate any pending authorization attempt on this socket so it
+        // cannot mutate authentication state after the socket closes.
+        this._authorizationGeneration += 1;
+        // Reset the lock so a new socket created by init(true) is not blocked
+        // by a stale lock. Lock ownership is per-attempt; a new socket will
+        // set its own owner when it acquires the lock.
+        this._authorizingLock = false;
         this.reconnectIfNotConnected();
     }
 
@@ -293,17 +302,27 @@ class APIBase {
 
     async authorizeAndSubscribe() {
         if (!this.api) return;
-        // Prevent duplicate authorization requests for the same active socket/session
-        // using an instance-level lock (not the shared UI loading observable).
-        if (this._authorizingLock) return;
+        // Prevent duplicate authorization requests for the same active socket/session.
+        // A lock held by a stale (replaced) API instance does not block a new instance.
+        // Check lock BEFORE incrementing generation so deduped calls do not invalidate
+        // an in-flight attempt on the same socket.
+        if (this._authorizingLock && this._lockOwnerApi === this.api) return;
+
+        // Capture the current API instance and attempt generation at entry.
+        // Every async boundary re-validates that this instance and attempt
+        // are still current, preventing a stale socket's balance() response
+        // from overwriting a newer socket's authorization state.
+        const api = this.api;
+        const attemptId = ++this._authorizationGeneration;
 
         this.account_id = getAccountId() || '';
         this._authorizingLock = true;
+        this._lockOwnerApi = api;
         setIsAuthorizing(true);
 
         try {
             // Wait for WebSocket to be open before authorizing
-            const readyState = this.api?.connection?.readyState;
+            const readyState = api?.connection?.readyState;
             if (readyState !== WebSocket.OPEN) {
                 await new Promise((resolve, reject) => {
                     const timeout = setTimeout(() => {
@@ -312,15 +331,22 @@ class APIBase {
 
                     const onOpen = () => {
                         clearTimeout(timeout);
-                        this.api?.connection.removeEventListener('open', onOpen);
+                        api?.connection.removeEventListener('open', onOpen);
                         resolve(undefined);
                     };
 
-                    this.api?.connection.addEventListener('open', onOpen);
+                    api?.connection.addEventListener('open', onOpen);
                 });
             }
 
-            const { balance, error } = await this.api.balance();
+            // Verify API instance and attempt are still current before calling balance()
+            if (this.api !== api || this._authorizationGeneration !== attemptId) return;
+
+            const { balance, error } = await api.balance();
+
+            // Verify API instance and attempt are still current after async boundary.
+            // A stale response must not modify authentication or account state.
+            if (this.api !== api || this._authorizationGeneration !== attemptId) return;
 
             if (error) {
                 const errorMessage = isBackendError(error)
@@ -419,13 +445,22 @@ class APIBase {
             }
             this.subscribe();
         } catch (e) {
-            this.is_authorized = false;
-            clearAuthData();
-            setIsAuthorized(false);
+            // Only clear auth state if this attempt is still current.
+            // A stale attempt must not clear a newer session's credentials.
+            if (this.api === api && this._authorizationGeneration === attemptId) {
+                this.is_authorized = false;
+                clearAuthData();
+                setIsAuthorized(false);
+            }
             globalObserver.emit('Error', e);
         } finally {
-            this._authorizingLock = false;
-            setIsAuthorizing(false);
+            // Only release the lock if this attempt still owns it.
+            // A stale attempt cannot release a newer attempt's lock.
+            if (this._authorizationGeneration === attemptId && this._lockOwnerApi === api) {
+                this._authorizingLock = false;
+                this._lockOwnerApi = null;
+                setIsAuthorizing(false);
+            }
         }
     }
 

@@ -11,6 +11,7 @@ import { useStore } from '@/hooks/useStore';
 import { TSocketResponseData } from '@/types/api-types';
 import { ErrorLogger } from '@/utils/error-logger';
 import { clearInvalidTokenParams } from '@/utils/url-utils';
+import { tokenRefreshService } from '@/services/token-refresh.service';
 import { useTranslations } from '@deriv-com/translations';
 
 type TClientInformation = {
@@ -32,6 +33,7 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
     const timeInterval = useRef<NodeJS.Timeout | null>(null);
     const msg_listener = useRef<{ unsubscribe: () => void } | null>(null);
     const currentApiRef = useRef<typeof api_base.api | null>(null);
+    const authRecoveryInProgress = useRef(false);
     const { client, common } = useStore() ?? {};
 
     const { currentLang } = useTranslations();
@@ -138,12 +140,28 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
                 return;
             }
 
-            // AuthorizationRequired and DisabledClient are account-state issues that
-            // legitimately require a full session logout.
-            if (error?.code === 'AuthorizationRequired' || error?.code === 'DisabledClient') {
-                // Clear all URL query parameters for these auth errors
+            // AuthorizationRequired means the Deriv access token is no longer valid
+            // (e.g. expired during a disconnect/reconnect cycle). Delegate to the
+            // token refresh service which clears auth data and redirects to OAuth.
+            // Do NOT call client.logout() here — that closes the WebSocket and
+            // terminates the ProProfit Space session prematurely.
+            if (error?.code === 'AuthorizationRequired') {
+                // Ignore messages from stale/superseded WebSocket instances.
+                if (api_base.api && currentApiRef.current && api_base.api !== currentApiRef.current) {
+                    return;
+                }
+                // Deduplicate: only one recovery flow at a time.
+                if (authRecoveryInProgress.current) return;
+                authRecoveryInProgress.current = true;
+                void tokenRefreshService.handleTokenExpiry().finally(() => {
+                    authRecoveryInProgress.current = false;
+                });
+                return;
+            }
+
+            // DisabledClient is a permanent account-state issue requiring full logout.
+            if (error?.code === 'DisabledClient') {
                 clearInvalidTokenParams();
-                // Call client store logout directly to avoid double logout
                 await client?.logout();
             }
 
@@ -168,7 +186,11 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
         // trigger session state changes after a reconnect.
         currentApiRef.current = api_base?.api ?? null;
 
-        if (!isAuthorizing && client) {
+        // Keep the central message handler subscribed at all times (not just
+        // when !isAuthorizing) so that balance responses and authorization
+        // errors are never missed during initial authorization, OAuth callback
+        // processing, WebSocket reconnection, or payout proposal requests.
+        if (client) {
             const subscription = api_base?.api?.onMessage().subscribe(handleMessages);
             // Fixed unsubscribe type - only store if subscription exists
             if (subscription) {
@@ -181,7 +203,7 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
                 msg_listener.current.unsubscribe?.();
             }
         };
-    }, [connectionStatus, handleMessages, isAuthorizing, isAuthorized, client]);
+    }, [connectionStatus, handleMessages, client]);
 
     useEffect(() => {
         if (!isAuthorizing && isAuthorized && !accountInitialization.current && client) {

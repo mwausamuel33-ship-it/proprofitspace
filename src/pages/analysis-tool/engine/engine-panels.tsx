@@ -124,7 +124,7 @@ export const ResultCard = ({ title, result }: { title: string; result: StrategyR
                         <dt>Longer windows</dt>
                         <dd>
                             {result.windowAgreement.tested
-                                ? `${result.windowAgreement.agreeing} of ${result.windowAgreement.tested} agree (${result.windowAgreement.windows.map(w => `${w.window}: ${pct(w.share)}`).join(', ')})`
+                                ? `${result.windowAgreement.agreeing} of ${result.windowAgreement.tested} agree (${result.windowAgreement.windows.map(w => `${w.window}: ${pct(w.share)} p=${fmtP(w.pValue)}`).join(', ')})`
                                 : 'not enough ticks'}
                         </dd>
                     </div>

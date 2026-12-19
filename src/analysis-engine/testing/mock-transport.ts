@@ -33,4 +33,7 @@ export class MockTransport implements DerivTransport {
     push(tick: any) {
         this.subs.filter(s => !s.cancelled).forEach(s => s.cb({ tick }));
     }
+    reconnecting(): boolean {
+        return false;
+    }
 }

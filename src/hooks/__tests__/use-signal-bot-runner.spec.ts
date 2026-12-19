@@ -247,14 +247,14 @@ describe('Market Suggestions execution - parameter preservation', () => {
         const { result } = setupRunner(true, true);
         mockWorkspace();
 
-        const signal = makeSignal({ market: 'Volatility 100 (1s)', contract: 'DIGITOVER', barrier: 5 });
+        const signal = makeSignal({ market: '1HZ100V', contract: 'DIGITOVER', barrier: 5 });
 
         await act(async () => {
             await result.current.runSignal(signal, signal.market, defaultOptions);
         });
 
         const xml = mockLoad.mock.calls[0][0].block_string;
-        expect(xml).toContain('Volatility 100 (1s)');
+        expect(xml).toContain('1HZ100V');
     });
 
     it('preserves contract type DIGITOVER', async () => {

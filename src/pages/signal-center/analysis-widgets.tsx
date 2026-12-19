@@ -4,14 +4,9 @@ import '@/styles/pps-theme.scss';
 import { AccuAnalyzer } from './accumulator';
 import { AppClient, digitOf } from './api-client';
 import { Candidate, DEFAULT_ENGINE, SignalEngine, ContractKind, Family } from './signal-engine';
-import { useSignalBotRunner, TRunOptions, TSignalExecutionState } from '@/hooks/use-signal-bot-runner';
-import ExecutionSettings from '@/components/market-analysis/execution-settings';
+import { toExecutionSignal, ExecutionFamily, resolveExecutionOutcome } from './execution-signal';
+import { useSignalBotRunner, TRunOptions } from '@/hooks/use-signal-bot-runner';
 import './analysis-widgets.scss';
-
-import overUnderSignalBotXml from '@/xml/over-under-signal-bot.xml';
-import evenOddSignalBotXml from '@/xml/even-odd-signal-bot.xml';
-import matchDiffersSignalBotXml from '@/xml/match-differs-signal-bot.xml';
-import over1EntryBotXml from '@/xml/over1-entry-bot.xml';
 
 export const ANALYSIS_MARKETS = [
   'R_10', 'R_25', 'R_50', 'R_75', 'R_100',
@@ -94,6 +89,10 @@ export type Item = {
   evidenceQuality: string;
   // Execution-relevant data from Candidate
   candidate: Candidate;
+  // Over 1 entry bots are a distinct bot even when the underlying candidate is Over/Under.
+  executionFamily: ExecutionFamily;
+  // Raw Deriv symbol for execution; display names are UI-only and must not reach the bot.
+  symbol: string;
   // Automatic barrier selection for Over/Under
   selectedBarrier?: number;
   selectedContract?: ContractKind;
@@ -179,6 +178,8 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
       suggestedContract,
       evidenceQuality,
       candidate: c,
+      executionFamily: c.family,
+      symbol: c.market,
       selectedBarrier: barrierSelection?.barrier,
       selectedContract: barrierSelection?.contract,
       barrierSelectionReason: barrierSelection?.reason,
@@ -207,6 +208,8 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
       suggestedContract,
       evidenceQuality,
       candidate: c,
+      executionFamily: c.family,
+      symbol: c.market,
     };
   });
 
@@ -230,6 +233,8 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
       suggestedContract,
       evidenceQuality,
       candidate: c,
+      executionFamily: c.family,
+      symbol: c.market,
     };
   });
 
@@ -253,11 +258,13 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
       suggestedContract,
       evidenceQuality,
       candidate: c,
+      executionFamily: 'over1' as ExecutionFamily,
+      symbol: c.market,
     };
   });
 
   const calm = markets.map((m) => ({ m, c: acc.calm(m) })).filter((x) => x.c).sort((a, b) => b.c!.score - a.c!.score);
-  const accu = top(calm).map((x) => ({
+  const accu = top(calm).map((x): Item => ({
     market: marketName(x.m),
     title: 'Calmest market for accumulators',
     detail: `calm ${x.c!.score}/100${x.c!.spike ? ' (recent spike - wait)' : ''}`,
@@ -268,6 +275,8 @@ export function buildSuggestions(engine: SignalEngine, acc: AccuAnalyzer, freqs:
     marketRegime: x.c!.spike ? 'Recent spike detected' : 'Calm regime',
     suggestedContract: 'Accumulator',
     evidenceQuality: x.c!.ok ? 'Strong' : 'Weak',
+    executionFamily: 'accumulator',
+    symbol: x.m,
     candidate: null as any, // Accumulators use different structure
   }));
 
@@ -593,12 +602,14 @@ function getRecommendationEligibility(item: Item, isDemoAccount: boolean): { eli
   };
 }
 
-const Group = ({ title, note, items, onRunRecommendation, isDemoAccount }: { 
-  title: string; 
-  note: string; 
+const Group = ({ title, note, items, onRunRecommendation, isDemoAccount, executions, onStop }: {
+  title: string;
+  note: string;
   items: Item[]; 
-  onRunRecommendation: (item: Item, market: string, settings: TRunOptions, barrier: number, contract: string) => void;
+  onRunRecommendation: (item: Item, settings: TRunOptions, barrier: number, contract: string) => void;
   isDemoAccount: boolean;
+  executions: Map<string, { status: string; error?: string; market?: string }>;
+  onStop: (item: Item) => void;
 }) => {
   const [showSettingsFor, setShowSettingsFor] = useState<number | null>(null);
   const [showEligibilityFor, setShowEligibilityFor] = useState<number | null>(null);
@@ -612,6 +623,14 @@ const Group = ({ title, note, items, onRunRecommendation, isDemoAccount }: {
       {items.map((it, i) => {
         const eligibility = getRecommendationEligibility(it, isDemoAccount);
         const isLoading = loadingRunFor === i;
+        const candidate = it.candidate as Candidate | null;
+        const contract = it.selectedContract ?? candidate?.contract;
+        const barrier = it.selectedBarrier ?? candidate?.barrier;
+        const executionId = candidate && it.symbol && contract && barrier !== undefined && barrier !== null
+          ? `${it.symbol}-${contract}-${barrier}`
+          : null;
+        const runState = executionId ? executions.get(executionId) : undefined;
+        const isRunning = runState?.status === 'pending' || runState?.status === 'running';
         return (
           <div key={i} className={cx('pps-sugg__item', !eligibility.eligible && 'pps-sugg__item--ineligible')}>
             <div className='pps-sugg__head'>
@@ -681,30 +700,43 @@ const Group = ({ title, note, items, onRunRecommendation, isDemoAccount }: {
                 market={it.market}
                 onRun={(settings, barrier, contract) => {
                   setShowSettingsFor(null);
-                  onRunRecommendation(it, it.market, settings, barrier, contract);
+                  onRunRecommendation(it, settings, barrier, contract);
                 }}
                 onCancel={() => setShowSettingsFor(null)}
               />
             ) : (
               <div className='pps-sugg__actions'>
                 <button
-                  className={cx('pps-sugg__run-btn', !eligibility.eligible && 'disabled', isLoading && 'loading')}
+                  className={cx('pps-sugg__run-btn', !eligibility.eligible && 'disabled', isLoading && 'loading', isRunning && 'running')}
                   onClick={() => {
                     if (!eligibility.eligible) {
                       setShowEligibilityFor(i);
                       return;
                     }
                     setLoadingRunFor(i);
-                    // Small delay to show loading state, then open settings
                     setTimeout(() => {
                       setShowSettingsFor(i);
                       setLoadingRunFor(null);
                     }, 150);
                   }}
-                  disabled={!eligibility.eligible || isLoading}
+                  disabled={!eligibility.eligible || isLoading || isRunning}
                 >
-                  {isLoading ? 'Preparing…' : 'Run'}
+                  {isLoading ? 'Preparing…' : isRunning ? 'Running…' : 'Run'}
                 </button>
+                {isRunning && (
+                  <button className='pps-sugg__stop-btn' onClick={() => onStop(it)}>Stop</button>
+                )}
+                {runState && (
+                  <span
+                    className={cx('pps-sugg__status', `pps-sugg__status--${runState.status}`)}
+                    data-testid={`execution-status-${executionId ?? i}`}
+                  >
+                    {runState.status === 'running' || runState.status === 'pending' ? 'Running…'
+                      : runState.status === 'completed' ? 'Completed'
+                      : runState.status === 'stopped' ? 'Stopped'
+                      : `Error: ${runState.error ?? 'Execution failed'}`}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -717,79 +749,120 @@ const Group = ({ title, note, items, onRunRecommendation, isDemoAccount }: {
 /** Best markets for every strategy we use. Statistical skew only, not a prediction. */
 export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: boolean }) => {
   const { data, status } = useSuggestions();
-  const { runSignal, getExecution, isExecuted, stopExecution, isExecuting } = useSignalBotRunner();
+  const { runSignal, getExecution, stopExecution } = useSignalBotRunner();
 
-  // Track which recommendation is being executed
-  const [executions, setExecutions] = useState<Map<string, { status: string; error?: string }>>(new Map());
+  // Track which recommendation is being executed (same key the runner uses: raw symbol + contract + barrier).
+  const [executions, setExecutions] = useState<Map<string, { status: string; error?: string; market?: string }>>(new Map());
+  const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
+  const activeSignalId = useRef<string | null>(null);
+
+  // The runner drives a single Bot Builder session: at most one execution can be active at a time,
+  // so another running execution blocks starting a new one and determines which card owns Stop.
+  const runningEntries = useMemo(
+    () => [...executions.entries()].filter(([, s]) => s.status === 'pending' || s.status === 'running'),
+    [executions]
+  );
 
   const handleRunRecommendation = useCallback(async (
-    item: Item, 
-    market: string, 
-    settings: TRunOptions, 
-    barrier: number, 
+    item: Item,
+    settings: TRunOptions,
+    barrier: number,
     contract: string
   ) => {
     if (!item.candidate) {
-      alert('Accumulator execution not yet implemented');
+      setBlockedNotice('Accumulator execution is not yet implemented.');
       return;
     }
 
-    const c = item.candidate;
-    // Stable identity: same market + family + contract + barrier = same recommendation.
-    // No Date.now() — that would make every ID unique and defeat duplicate prevention.
-    const signalId = `${market}-${c.family}-${contract}-${barrier}`;
+    const symbol = item.symbol ?? item.candidate.market;
+    const signalId = `${symbol}-${contract}-${barrier}`;
 
-    // Prevent duplicate executions: if this exact recommendation is already pending or running, ignore.
     const existing = executions.get(signalId);
-    if (existing && (existing.status === 'pending' || existing.status === 'running')) return;
+    if (existing && (existing.status === 'pending' || existing.status === 'running')) {
+      setBlockedNotice(`${item.market}: an equivalent execution is already ${existing.status}.`);
+      return;
+    }
 
+    const runningOther = runningEntries.find(([id]) => id !== signalId);
+    if (runningOther) {
+      const otherMarket = executions.get(runningOther[0])!.market ?? runningOther[0];
+      setBlockedNotice(`${item.market}: ${otherMarket} is still running and is the active bot. Wait for it to finish before starting a new recommendation.`);
+      return;
+    }
+
+    setBlockedNotice(null);
+    activeSignalId.current = signalId;
     setExecutions(prev => {
       const next = new Map(prev);
-      next.set(signalId, { status: 'pending' });
+      next.set(signalId, { status: 'pending', error: undefined, market: item.market });
       return next;
     });
 
     try {
-      // Build a TSignal-like object from the Candidate for execution
-      const signal: any = {
-        timestamp: Date.now(),
-        contract_type: contract as any,
-        barrier: barrier,
-        label: `${c.family} ${c.label}`,
-        strength: c.confidence >= 90 ? 'very_strong' : c.confidence >= 80 ? 'strong' : 'moderate',
-        sample_size: 1000, // approximate
-        recommended_stake: settings.stake,
-        recommended_max_runs: settings.maxRuns,
-      };
+      // Preload the exact recommendation (family, contract, barrier, raw symbol) into the bot.
+      const signal = toExecutionSignal(item, contract, barrier, settings);
+      await runSignal(signal, symbol, settings);
 
-      // Execute the signal with the trader's configured settings
-      await runSignal(signal, market, settings);
-      
+      // runSignal resolves after the bot finishes; mirror the runner's final state.
+      const final = getExecution(signalId);
+      const outcome = resolveExecutionOutcome(undefined, final);
       setExecutions(prev => {
         const next = new Map(prev);
-        next.set(signalId, { status: 'running' });
+        next.set(signalId, { ...(next.get(signalId) ?? {}), status: outcome.status, error: outcome.error, market: item.market });
         return next;
       });
     } catch (e: any) {
+      const message = e?.message || 'Execution failed';
+      const final = getExecution(signalId);
+      const outcome = resolveExecutionOutcome(message, final);
+      if (outcome.status === 'running' && message.includes('already pending or running')) {
+        setBlockedNotice(`${item.market}: an equivalent execution is already running.`);
+      }
       setExecutions(prev => {
         const next = new Map(prev);
-        next.set(signalId, { status: 'error', error: e?.message || 'Execution failed' });
+        next.set(signalId, { ...(next.get(signalId) ?? {}), status: outcome.status, error: outcome.error, market: item.market });
         return next;
       });
+    } finally {
+      const final = getExecution(signalId);
+      const terminal = !final || (final.status !== 'pending' && final.status !== 'running');
+      if (activeSignalId.current === signalId && terminal) {
+        activeSignalId.current = null;
+      }
     }
-  }, [executions, runSignal]);
+  }, [executions, runSignal, getExecution, runningEntries]);
 
-  const handleStopRecommendation = useCallback((signalId: string) => {
+  const handleStopRecommendation = useCallback((item: Item) => {
+    if (!item.candidate) return;
+    const contract = item.selectedContract ?? item.candidate.contract;
+    const barrier = item.selectedBarrier ?? item.candidate.barrier;
+    const symbol = item.symbol ?? item.candidate.market;
+    const signalId = `${symbol}-${contract}-${barrier}`;
+
+    if (activeSignalId.current !== signalId) {
+      const runningOther = runningEntries.find(([id]) => id !== signalId);
+      if (runningOther) {
+        const otherMarket = executions.get(runningOther[0])!.market ?? runningOther[0];
+        setBlockedNotice(`Cannot stop ${item.market}: ${otherMarket} is still running and is the active bot. Stop that recommendation first.`);
+      } else {
+        setBlockedNotice(`No active execution for ${item.market}.`);
+      }
+      return;
+    }
+
     stopExecution(signalId);
+    const final = getExecution(signalId);
     setExecutions(prev => {
       const next = new Map(prev);
-      next.set(signalId, { status: 'stopped' });
+      next.set(signalId, { ...(next.get(signalId) ?? {}), status: final?.status ?? 'stopped', error: final?.error, market: item.market });
       return next;
     });
-  }, [stopExecution]);
+    if (activeSignalId.current === signalId) activeSignalId.current = null;
+  }, [stopExecution, getExecution, executions, runningEntries]);
 
   return (
     <div className='pps-sugg'>
+      {blockedNotice && <p className='pps-sugg__notice' role='status'>{blockedNotice}</p>}
       <p className='pps-sugg__note'>{status}. Strong means all {DEFAULT_ENGINE.windows.length} windows (50 to 1000 ticks) favour it with aligned evidence.</p>
       {!data && <p className='pps-sugg__empty'>Analysing Volatility, 1s Volatility and Jump markets...</p>}
       {data && (
@@ -800,6 +873,8 @@ export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: b
             items={data.overunder} 
             onRunRecommendation={handleRunRecommendation}
             isDemoAccount={isDemoAccount}
+            executions={executions}
+            onStop={handleStopRecommendation}
           />
           <Group 
             title='Even / Odd' 
@@ -807,6 +882,8 @@ export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: b
             items={data.evenodd} 
             onRunRecommendation={handleRunRecommendation}
             isDemoAccount={isDemoAccount}
+            executions={executions}
+            onStop={handleStopRecommendation}
           />
           <Group 
             title='Matches / Differs' 
@@ -814,6 +891,8 @@ export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: b
             items={data.matchesdiffers} 
             onRunRecommendation={handleRunRecommendation}
             isDemoAccount={isDemoAccount}
+            executions={executions}
+            onStop={handleStopRecommendation}
           />
           <Group 
             title='Over 1 entry bot' 
@@ -821,6 +900,8 @@ export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: b
             items={data.over1} 
             onRunRecommendation={handleRunRecommendation}
             isDemoAccount={isDemoAccount}
+            executions={executions}
+            onStop={handleStopRecommendation}
           />
           <Group 
             title='Accumulators' 
@@ -828,6 +909,8 @@ export const MarketSuggestions = ({ isDemoAccount = false }: { isDemoAccount?: b
             items={data.accu} 
             onRunRecommendation={handleRunRecommendation}
             isDemoAccount={isDemoAccount}
+            executions={executions}
+            onStop={handleStopRecommendation}
           />
         </div>
       )}

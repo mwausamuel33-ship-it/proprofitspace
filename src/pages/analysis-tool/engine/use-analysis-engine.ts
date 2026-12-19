@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-    AnalysisSettings, AnalysisSnapshot, DerivTransport, MarketFeed, PayoutProvider, buildSnapshot, payoutRequestsFor,
+    AnalysisSettings, AnalysisSnapshot, DataStatus, DerivTransport, MarketFeed, PayoutProvider, buildSnapshot, payoutRequestsFor,
 } from '../../../analysis-engine';
 
 export type EngineState = {
@@ -61,17 +61,31 @@ export const useAnalysisEngine = (options: {
             timer = setTimeout(compute, immediate ? 0 : Math.max(0, throttleMs - (Date.now() - lastRun)));
         };
         const price = () => {
-            if (feed.status() !== 'LIVE') return;
+            // Payout proposals need the Deriv API socket, not just historical data.
+            // A STALE feed may still show analysis from retained history, but no
+            // proposal may be requested while the socket is closing/reconnecting.
+            if (!feed.isSocketOpen()) return;
             void payouts.refresh(payoutRequestsFor(settings.current.barrier)).then(() => schedule(true));
         };
         actions.current = { rebuild: () => schedule(true), price };
 
         let priced = false;
+        let lastPricedStatus: DataStatus | null = null;
+        let wasSocketOpen = false;
         feed.subscribe(() => {
             schedule();
-            if (!priced && feed.status() === 'LIVE') {
-                priced = true;
-                price();
+            const socketOpen = feed.isSocketOpen();
+            if (socketOpen) {
+                // Price on the first usable connection and again whenever the
+                // connection recovers after a drop (the status alone may stay STALE).
+                if (!wasSocketOpen || !priced || feed.status() !== lastPricedStatus) {
+                    wasSocketOpen = true;
+                    priced = true;
+                    lastPricedStatus = feed.status();
+                    price();
+                }
+            } else {
+                wasSocketOpen = false;
             }
         });
         feed.start();

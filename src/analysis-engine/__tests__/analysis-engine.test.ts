@@ -127,7 +127,12 @@ describe('connection status', () => {
         expect(deriveStatus({ ...base, nowEpoch: 1020 })).toBe('STALE');
         expect(deriveStatus({ ...base, lastTickEpoch: null })).toBe('STALE');
         expect(deriveStatus({ ...base, reconnecting: true })).toBe('RECONNECTING');
-        expect(deriveStatus({ ...base, connected: false })).toBe('DISCONNECTED');
+        // Disconnected but with data = STALE (history exists, just not live)
+        expect(deriveStatus({ ...base, connected: false })).toBe('STALE');
+        // Truly disconnected: no connection and no data
+        expect(deriveStatus({ ...base, connected: false, lastTickEpoch: null })).toBe('DISCONNECTED');
+        // Disconnected while reconnecting = RECONNECTING (reconnecting takes priority)
+        expect(deriveStatus({ ...base, connected: false, reconnecting: true })).toBe('RECONNECTING');
     });
 });
 

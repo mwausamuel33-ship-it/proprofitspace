@@ -28,7 +28,10 @@ describe('useAnalysisEngine', () => {
         t.respond = respondTo(makeHistory());
         const { result, unmount } = renderHook(() => useAnalysisEngine({ transport: t, symbol: 'R_100', primaryWindow: 200, barrier: 5, throttleMs: 20 }));
         await waitFor(() => expect(result.current.snapshot?.ticks.size).toBe(1000));
-        expect(result.current.snapshot?.status).toBe('LIVE');
+        // History loaded but no live tick yet: STALE
+        expect(result.current.snapshot?.status).toBe('STALE');
+        t.push(liveTick(nowSec()));
+        await waitFor(() => expect(result.current.snapshot?.status).toBe('LIVE'));
         await waitFor(() => expect(result.current.payoutsReady).toBe(true));
         expect(Object.keys(result.current.snapshot!.results).sort()).toEqual(['digitTransition', 'evenOdd', 'marketRegime', 'matchesDiffers', 'overUnder']);
         unmount();
@@ -40,6 +43,8 @@ describe('useAnalysisEngine', () => {
         const { result, rerender, unmount } = renderHook((p: { barrier: number; w: number }) => useAnalysisEngine({ transport: t, symbol: 'R_100', primaryWindow: p.w, barrier: p.barrier, throttleMs: 20 }), {
             initialProps: { barrier: 5, w: 200 },
         });
+        await waitFor(() => expect(result.current.snapshot?.ticks.size).toBe(1000));
+        t.push(liveTick(nowSec()));
         await waitFor(() => expect(result.current.snapshot?.overUnder.barrier).toBe(5));
         rerender({ barrier: 3, w: 300 });
         await waitFor(() => expect(result.current.snapshot?.overUnder.barrier).toBe(3));
@@ -72,6 +77,8 @@ describe('useAnalysisEngine', () => {
             return useAnalysisEngine({ transport: t, symbol: 'R_100', primaryWindow: 200, barrier: 5, throttleMs: 60 });
         });
         await waitFor(() => expect(result.current.snapshot?.ticks.size).toBe(1000));
+        // History loaded but no live tick yet: STALE. Push a live tick to reach LIVE.
+        t.push(liveTick(nowSec()));
         await waitFor(() => expect(result.current.payoutsReady).toBe(true));
         const before = renders;
         const start = nowSec() + 1;
@@ -90,12 +97,62 @@ describe('useAnalysisEngine', () => {
     });
 });
 
+describe('payout connection gating', () => {
+    const proposalRequests = (t: MockTransport) => t.requests.filter(r => r.proposal);
+
+    it('prices STALE history when the socket is open but requests nothing while disconnected or reconnecting', async () => {
+        const t = new MockTransport();
+        t.respond = respondTo(makeHistory());
+        const { result, unmount } = renderHook(() => useAnalysisEngine({ transport: t, symbol: 'R_100', primaryWindow: 200, barrier: 5, throttleMs: 20 }));
+
+        // History loads and the feed is STALE (no live tick), but the socket is open:
+        // historical analysis is available and real payouts may be priced.
+        await waitFor(() => expect(result.current.snapshot?.ticks.size).toBe(1000));
+        expect(result.current.snapshot?.status).toBe('STALE');
+        await waitFor(() => expect(result.current.payoutsReady).toBe(true));
+        expect(proposalRequests(t).length).toBeGreaterThan(0);
+
+        const before = proposalRequests(t).length;
+        t.set('closed');
+        await waitFor(() => expect(result.current.snapshot?.ticks.size).toBe(1000));
+        await new Promise(r => setTimeout(r, 50));
+        expect(proposalRequests(t).length).toBe(before); // no proposals while disconnected
+        expect(result.current.snapshot?.status).toBe('STALE'); // history still shown
+
+        t.set('connecting');
+        await new Promise(r => setTimeout(r, 50));
+        expect(proposalRequests(t).length).toBe(before); // no proposals while reconnecting
+        unmount();
+    });
+
+    it('does not request proposals before the socket is open', async () => {
+        const t = new MockTransport();
+        t.state = 'closed';
+        t.respond = respondTo(makeHistory());
+        const { result, unmount } = renderHook(() => useAnalysisEngine({ transport: t, symbol: 'R_100', primaryWindow: 200, barrier: 5, throttleMs: 20 }));
+
+        await new Promise(r => setTimeout(r, 50));
+        expect(proposalRequests(t)).toHaveLength(0);
+        expect(result.current.snapshot?.ticks.size).toBe(0);
+        expect(result.current.snapshot?.status).toBe('DISCONNECTED');
+
+        t.set('open');
+        await waitFor(() => expect(result.current.payoutsReady).toBe(true));
+        expect(proposalRequests(t).length).toBeGreaterThan(0);
+        unmount();
+    });
+});
+
 describe('AnalysisEnginePanels', () => {
     const build = async (count: number, priced = true) => {
         const t = new MockTransport();
         t.respond = respondTo(makeHistory(count));
         const feed = new MarketFeed(t, 'R_100');
         feed.start();
+        await new Promise(r => setTimeout(r, 0));
+        // Push a live tick so status becomes LIVE (not STALE)
+        feed.start(); // ensure start is called
+        t.push(liveTick(nowSec()));
         await new Promise(r => setTimeout(r, 0));
         const payouts = new PayoutProvider(t, 'R_100');
         if (priced) await payouts.refresh(payoutRequestsFor(5));

@@ -9,7 +9,10 @@ export const deriveStatus = (input: {
     nowEpoch: number;
 }): DataStatus => {
     if (input.reconnecting) return 'RECONNECTING';
-    if (!input.connected) return 'DISCONNECTED';
+    if (!input.connected) {
+        // We have data but no live connection: the data is historical, not dead.
+        return input.lastTickEpoch !== null ? 'STALE' : 'DISCONNECTED';
+    }
     if (input.lastTickEpoch === null) return 'STALE';
     const limit = Math.max(10, 5 * (input.medianIntervalSeconds ?? 2));
     return input.nowEpoch - input.lastTickEpoch > limit ? 'STALE' : 'LIVE';

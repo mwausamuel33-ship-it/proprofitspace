@@ -325,7 +325,7 @@ const AnalysisTool = observer(() => {
                         <div className='pps-analysis-tool__section-header'>
                             <span><Localize i18n_default_text='Market suggestions by strategy' /></span>
                         </div>
-                        <MarketSuggestions />
+                        <MarketSuggestions isDemoAccount={isDemoAccount} />
                     </div>
 
                     <div className='pps-analysis-tool__section'>

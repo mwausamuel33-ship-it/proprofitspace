@@ -7,6 +7,7 @@ class MockTransport implements DerivTransport {
     requests: any[] = [];
     respond: (req: any) => Promise<any> = async () => ({});
     private listeners = new Set<(s: ConnectionState) => void>();
+    _reconnecting = false;
     async send(req: Record<string, unknown>) {
         this.calls.push('send');
         this.requests.push(req);
@@ -34,7 +35,34 @@ class MockTransport implements DerivTransport {
     push(tick: any) {
         this.subs.filter(s => !s.cancelled).forEach(s => s.cb({ tick }));
     }
+    reconnecting(): boolean {
+        return this._reconnecting;
+    }
 }
+class FailingSubscribeTransport extends MockTransport {
+    failSubscribe = false;
+    async subscribe(req: Record<string, unknown>, cb: (m: any) => void) {
+        if (this.failSubscribe) throw new Error('subscribe failed');
+        return super.subscribe(req, cb);
+    }
+}
+
+type Deferred = { resolve: (v: any) => void; reject: (e: any) => void };
+class ControlledTransport extends MockTransport {
+    private historyDeferreds: Deferred[] = [];
+    async send(req: Record<string, unknown>) {
+        this.requests.push(req);
+        if (!req.ticks_history) return super.send(req);
+        return new Promise<any>((resolve, reject) => this.historyDeferreds.push({ resolve, reject }));
+    }
+    releaseHistory(value: any) {
+        this.historyDeferreds.shift()?.resolve(value);
+    }
+    rejectHistory(error: any) {
+        this.historyDeferreds.shift()?.reject(error);
+    }
+}
+
 const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const quoteOf = (e: number) => 100 + (e % 10) / 100;
 const history = (epochs: number[]) => ({ history: { prices: epochs.map(quoteOf), times: epochs }, pip_size: 2 });
@@ -55,7 +83,7 @@ describe('parseHistory', () => {
 });
 
 describe('MarketFeed', () => {
-    it('subscribes before it asks for history, then reports LIVE', async () => {
+    it('subscribes before it asks for history, then reports STALE until a live tick arrives', async () => {
         const t = new MockTransport();
         t.respond = async () => history(range(1000, 1999));
         const feed = new MarketFeed(t, 'R_100', { now: () => 2000 });
@@ -66,8 +94,12 @@ describe('MarketFeed', () => {
         expect(t.requests[0]).toMatchObject({ ticks_history: 'R_100', count: 1000, end: 'latest', style: 'ticks' });
         expect(feed.buffer.size).toBe(1000);
         expect(feed.buffer.all().every(x => x.source === 'history')).toBe(true);
-        expect(feed.status()).toBe('LIVE');
+        // History is loaded but no live tick has been verified yet: STALE, not LIVE.
+        expect(feed.status()).toBe('STALE');
         expect(feed.loading).toBe(false);
+        // A live tick flips it to LIVE.
+        t.push(tick(2000));
+        expect(feed.status()).toBe('LIVE');
     });
 
     it('keeps live ticks that arrive while history is loading, without duplicates', async () => {
@@ -100,15 +132,20 @@ describe('MarketFeed', () => {
         expect(feed.buffer.size).toBe(101);
     });
 
-    it('walks through DISCONNECTED, RECONNECTING and LIVE, and refills the gap after reconnecting', async () => {
+    it('walks through STALE, RECONNECTING and LIVE, and refills the gap after reconnecting', async () => {
         const t = new MockTransport();
         t.respond = async () => history(range(1000, 1999));
         let now = 2000;
         const feed = new MarketFeed(t, 'R_100', { now: () => now });
         feed.start();
         await flush();
+        // History loaded, no live tick yet: STALE.
+        expect(feed.status()).toBe('STALE');
+        t.push(tick(2000));
+        expect(feed.status()).toBe('LIVE');
         t.set('closed');
-        expect(feed.status()).toBe('DISCONNECTED');
+        // Disconnected with data = STALE (not DISCONNECTED).
+        expect(feed.status()).toBe('STALE');
         expect(t.subs[0].cancelled).toBe(true);
         t.set('connecting');
         expect(feed.status()).toBe('RECONNECTING');
@@ -119,6 +156,9 @@ describe('MarketFeed', () => {
         expect(t.subs).toHaveLength(2);
         expect(feed.buffer.lastEpoch).toBe(2010);
         expect(feed.buffer.contiguousTail()).toHaveLength(1000);
+        // Reconnected but no live tick verified yet: STALE.
+        expect(feed.status()).toBe('STALE');
+        t.push(tick(2011));
         expect(feed.status()).toBe('LIVE');
     });
 
@@ -129,6 +169,9 @@ describe('MarketFeed', () => {
         const feed = new MarketFeed(t, 'R_100', { now: () => now });
         feed.start();
         await flush();
+        // History loaded, no live tick yet: STALE.
+        expect(feed.status()).toBe('STALE');
+        t.push(tick(1100));
         expect(feed.status()).toBe('LIVE');
         now = 1160;
         expect(feed.status()).toBe('STALE');
@@ -239,5 +282,138 @@ describe('buildSnapshot', () => {
         statuses.forEach(s => expect(['NO TRADE', 'INSUFFICIENT EVIDENCE', 'WEAK EVIDENCE', 'STRONG EVIDENCE']).toContain(s));
         expect(statuses).not.toContain('STRONG EVIDENCE');
         expect(snap.results.marketRegime.regime).toBeDefined();
+    });
+});
+
+describe('connection lifecycle - regressions', () => {
+    it('transport.reconnecting() forces RECONNECTING even when state is closed', async () => {
+        const t = new MockTransport();
+        t._reconnecting = true;
+        const feed = new MarketFeed(t, 'R_100', { now: () => 1000 });
+        feed.start();
+        await flush();
+        expect(feed.status()).toBe('RECONNECTING');
+    });
+
+    it('history alone never reports LIVE: needs at least one live tick', async () => {
+        const t = new MockTransport();
+        t.respond = async () => history(range(1000, 1999));
+        const feed = new MarketFeed(t, 'R_100', { now: () => 2000 });
+        feed.start();
+        await flush();
+        expect(feed.status()).toBe('STALE'); // data exists, but no live verification
+        t.push(tick(2000));
+        expect(feed.status()).toBe('LIVE'); // live tick verified
+    });
+
+    it('disconnected with no data is DISCONNECTED, not STALE', async () => {
+        const t = new MockTransport();
+        const feed = new MarketFeed(t, 'R_100', { now: () => 1000 });
+        feed.start();
+        await flush();
+        expect(feed.status()).toBe('DISCONNECTED'); // no connection, no data
+    });
+
+    it('reconnecting closes the old subscription and opens exactly one new one', async () => {
+        const t = new MockTransport();
+        t.respond = async () => history(range(1000, 1999));
+        const feed = new MarketFeed(t, 'R_100', { now: () => 2000 });
+        feed.start();
+        await flush();
+        expect(t.subs).toHaveLength(1);
+
+        t.set('closed');
+        expect(t.subs[0].cancelled).toBe(true);
+
+        t.respond = async () => history(range(1011, 2011));
+        t.set('open');
+        await flush();
+        expect(t.subs).toHaveLength(2); // old cancelled + new one
+
+        // Only the new subscription receives ticks
+        const newSub = t.subs[1];
+        const oldSub = t.subs[0];
+        t.push(tick(2012));
+        expect(feed.buffer.lastEpoch).toBe(2012); // live tick after reconnect
+        expect(oldSub.cancelled).toBe(true);
+    });
+
+    it('disconnect resets live-tick verification; reconnect requires a new live tick for LIVE', async () => {
+        const t = new MockTransport();
+        t.respond = async () => history(range(1000, 1999));
+        const feed = new MarketFeed(t, 'R_100', { now: () => 2000 });
+        feed.start();
+        await flush();
+        t.push(tick(2000));
+        expect(feed.status()).toBe('LIVE');
+
+        t.set('closed');
+        expect(feed.status()).toBe('STALE'); // data exists, connection lost
+
+        t.set('open');
+        await flush();
+        expect(feed.status()).toBe('STALE'); // reconnected, but no new live tick verified yet
+
+        t.push(tick(2010));
+        expect(feed.status()).toBe('LIVE');
+    });
+
+    it('a reload that drops the live subscription and then fails history and resubscribe must not report LIVE', async () => {
+        const t = new FailingSubscribeTransport();
+        let historyFails = false;
+        t.respond = async req => {
+            if (!req.ticks_history) return { proposal: { ask_price: 1, payout: 1 } };
+            if (historyFails) throw new Error('history failed');
+            return history(range(1000, 1999));
+        };
+        const feed = new MarketFeed(t, 'R_100', {
+            now: () => 2000,
+            retry: { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
+        });
+        feed.start();
+        await flush();
+        t.push(tick(2000));
+        expect(feed.status()).toBe('LIVE');
+
+        // Reload: the new subscription replaces the live one, so only a new live tick can verify LIVE.
+        historyFails = true;
+        t.set('closed');
+        t.set('open');
+        await flush(); // history fails and schedules the retry
+        t.failSubscribe = true; // the retry's resubscription also fails
+        await new Promise(r => setTimeout(r, 20));
+
+        expect(feed.status()).toBe('STALE'); // old history is retained, but it is not live
+        expect(feed.status()).not.toBe('LIVE');
+        expect(feed.lastError).toContain('subscribe failed');
+        expect(feed.loading).toBe(false);
+    });
+
+    it('an older overlapping load cannot clear loading or overwrite the newer load result', async () => {
+        const t = new ControlledTransport();
+        const feed = new MarketFeed(t, 'R_100', { now: () => 2000 });
+        feed.start();
+        await flush();
+        expect(feed.loading).toBe(true); // load 1 awaiting history
+
+        // Disconnect/reconnect starts load 2 while load 1 is still awaiting its history.
+        t.set('closed');
+        t.set('open');
+        await flush();
+        expect(t.subs).toHaveLength(2);
+        expect(feed.loading).toBe(true); // load 2 owns the flag
+
+        // Load 1 fails late. It must not clear loading for load 2 or claim the error.
+        t.rejectHistory(new Error('old load failed'));
+        await flush();
+        expect(feed.loading).toBe(true);
+        expect(feed.lastError).not.toBe('old load failed');
+
+        // The newer load completing is what clears loading and publishes its history.
+        t.releaseHistory(history(range(1000, 1999)));
+        await flush();
+        expect(feed.loading).toBe(false);
+        expect(feed.buffer.lastEpoch).toBe(1999);
+        expect(feed.lastError).toBeNull();
     });
 });

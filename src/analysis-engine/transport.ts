@@ -11,4 +11,6 @@ export interface DerivTransport {
     subscribe(request: Record<string, unknown>, onMessage: (message: any) => void): Promise<() => void>;
     /** Connection state changes. The callback must fire once straight away with the current state. */
     onConnectionChange(callback: (state: ConnectionState) => void): () => void;
+    /** True when a reconnection is in progress after an unexpected close. */
+    reconnecting(): boolean;
 }

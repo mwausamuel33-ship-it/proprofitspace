@@ -19,7 +19,6 @@ import {
     setConnectionStatus,
     setIsAuthorized,
     setIsAuthorizing,
-    isAuthorizing$,
 } from './observables/connection-status-stream';
 import ApiHelpers from './api-helpers';
 import { generateDerivApiInstance } from './appId';
@@ -69,6 +68,7 @@ class APIBase {
     common_store: CommonStore | undefined;
     reconnection_attempts: number = 0;
     is_reconnecting = false;
+    private _authorizingLock = false;
 
     // Constants for timeouts - extracted magic numbers for better maintainability
     private readonly ACTIVE_SYMBOLS_TIMEOUT_MS = 10000; // 10 seconds
@@ -293,10 +293,12 @@ class APIBase {
 
     async authorizeAndSubscribe() {
         if (!this.api) return;
-        // Prevent duplicate authorization requests for the same active socket/session.
-        if (isAuthorizing$.value) return;
+        // Prevent duplicate authorization requests for the same active socket/session
+        // using an instance-level lock (not the shared UI loading observable).
+        if (this._authorizingLock) return;
 
         this.account_id = getAccountId() || '';
+        this._authorizingLock = true;
         setIsAuthorizing(true);
 
         try {
@@ -422,6 +424,7 @@ class APIBase {
             setIsAuthorized(false);
             globalObserver.emit('Error', e);
         } finally {
+            this._authorizingLock = false;
             setIsAuthorizing(false);
         }
     }

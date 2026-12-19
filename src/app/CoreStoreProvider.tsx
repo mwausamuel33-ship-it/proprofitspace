@@ -9,6 +9,7 @@ import { useApiBase } from '@/hooks/useApiBase';
 import { useLogout } from '@/hooks/useLogout';
 import { useStore } from '@/hooks/useStore';
 import { TSocketResponseData } from '@/types/api-types';
+import { ErrorLogger } from '@/utils/error-logger';
 import { clearInvalidTokenParams } from '@/utils/url-utils';
 import { useTranslations } from '@deriv-com/translations';
 
@@ -30,6 +31,7 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
     const accountInitialization = useRef(false);
     const timeInterval = useRef<NodeJS.Timeout | null>(null);
     const msg_listener = useRef<{ unsubscribe: () => void } | null>(null);
+    const currentApiRef = useRef<typeof api_base.api | null>(null);
     const { client, common } = useStore() ?? {};
 
     const { currentLang } = useTranslations();
@@ -121,13 +123,24 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
             const data = (res as Record<string, unknown>).data as TSocketResponseData<'balance'>;
             const { msg_type, error } = data;
 
-            // Handle auth errors by calling client.logout() directly instead of useLogout hook
-            // This prevents redundant logout operations since useLogout internally calls client.logout()
-            if (
-                error?.code === 'AuthorizationRequired' ||
-                error?.code === 'DisabledClient' ||
-                error?.code === 'InvalidToken'
-            ) {
+            // Ignore messages from stale/superseded WebSocket instances.
+            // Only the current api_base.api instance may authorize session state changes.
+            if (api_base.api && currentApiRef.current && api_base.api !== currentApiRef.current) {
+                return;
+            }
+
+            // InvalidToken is handled by tokenRefreshService (runs on socket open via
+            // startValidation() and every 60s). Calling client.logout() here causes
+            // premature session termination during reconnect when the Deriv token
+            // expires mid-disconnect. Log it and let the token service own the flow.
+            if (error?.code === 'InvalidToken') {
+                ErrorLogger.warn('Auth', 'WebSocket InvalidToken error; deferring to token refresh service');
+                return;
+            }
+
+            // AuthorizationRequired and DisabledClient are account-state issues that
+            // legitimately require a full session logout.
+            if (error?.code === 'AuthorizationRequired' || error?.code === 'DisabledClient') {
                 // Clear all URL query parameters for these auth errors
                 clearInvalidTokenParams();
                 // Call client store logout directly to avoid double logout
@@ -151,6 +164,10 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
     );
 
     useEffect(() => {
+        // Track the current API instance so stale WebSocket messages cannot
+        // trigger session state changes after a reconnect.
+        currentApiRef.current = api_base?.api ?? null;
+
         if (!isAuthorizing && client) {
             const subscription = api_base?.api?.onMessage().subscribe(handleMessages);
             // Fixed unsubscribe type - only store if subscription exists

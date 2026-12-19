@@ -19,6 +19,7 @@ import {
     setConnectionStatus,
     setIsAuthorized,
     setIsAuthorizing,
+    isAuthorizing$,
 } from './observables/connection-status-stream';
 import ApiHelpers from './api-helpers';
 import { generateDerivApiInstance } from './appId';
@@ -292,6 +293,8 @@ class APIBase {
 
     async authorizeAndSubscribe() {
         if (!this.api) return;
+        // Prevent duplicate authorization requests for the same active socket/session.
+        if (isAuthorizing$.value) return;
 
         this.account_id = getAccountId() || '';
         setIsAuthorizing(true);

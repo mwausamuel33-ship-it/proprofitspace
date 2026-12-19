@@ -7,6 +7,7 @@ import { DerivWSAccountsService } from '@/services/derivws-accounts.service';
 import { TAuthData } from '@/types/api-types';
 import { clearAuthData } from '@/utils/auth-utils';
 import { handleBackendError, isBackendError } from '@/utils/error-handler';
+import { getAuthInfo } from '@/external/deriv-core';
 import { activeSymbolsProcessorService } from '../../../../services/active-symbols-processor.service';
 import { tokenRefreshService } from '../../../../services/token-refresh.service';
 import { logWebSocket, logSession } from '@/utils/auth-logger';
@@ -342,11 +343,38 @@ class APIBase {
             // Verify API instance and attempt are still current before calling balance()
             if (this.api !== api || this._authorizationGeneration !== attemptId) return;
 
-            const { balance, error } = await api.balance();
+            // Try balance first — an OTP-authenticated WebSocket URL may already
+            // authorize the socket. Only fall back to explicit authorization when
+            // balance indicates the socket is not yet authorized.
+            let { balance, error } = await api.balance();
 
             // Verify API instance and attempt are still current after async boundary.
-            // A stale response must not modify authentication or account state.
             if (this.api !== api || this._authorizationGeneration !== attemptId) return;
+
+            // If balance failed with an auth error, fall back to explicit
+            // authorization using the stored OAuth access token. Do not blindly
+            // call authorize() twice — only attempt it when balance shows the
+            // socket is not yet authorized.
+            if (error && (error?.code === 'InvalidToken' || error?.code === 'AuthorizationRequired')) {
+                const authInfo = getAuthInfo();
+                if (authInfo?.access_token) {
+                    const authResult = await api.authorize({ authorize: authInfo.access_token });
+                    // Verify API instance and attempt are still current after async boundary.
+                    if (this.api !== api || this._authorizationGeneration !== attemptId) return;
+
+                    if (authResult?.error) {
+                        throw authResult.error;
+                    }
+
+                    // Retry balance after successful authorization.
+                    const retryResult = await api.balance();
+                    balance = retryResult.balance;
+                    error = retryResult.error;
+
+                    // Verify API instance and attempt are still current after async boundary.
+                    if (this.api !== api || this._authorizationGeneration !== attemptId) return;
+                }
+            }
 
             if (error) {
                 const errorMessage = isBackendError(error)

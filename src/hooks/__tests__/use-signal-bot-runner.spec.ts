@@ -337,6 +337,148 @@ describe('Market Suggestions execution - parameter preservation', () => {
         expect(xml).toContain('20');
         expect(xml).toContain('3');
     });
+
+    it('replaces stake shadow-field with correct value (DIGITOVER)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ contract: 'DIGITOVER', barrier: 5 });
+
+        await act(async () => {
+            await result.current.runSignal(signal, signal.market, {
+                ...defaultOptions,
+                stake: 3.75,
+            });
+        });
+
+        const xml = mockLoad.mock.calls[0][0].block_string;
+        // Shadow field should contain the stake value with whitespace tolerance
+        expect(xml).toMatch(/opt_amt_shadow.*NUM">3.75/s);
+    });
+
+    it('replaces prediction shadow-field with correct value (DIGITOVER)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ contract: 'DIGITOVER', barrier: 5 });
+
+        await act(async () => {
+            await result.current.runSignal(signal, signal.market, defaultOptions);
+        });
+
+        const xml = mockLoad.mock.calls[0][0].block_string;
+        expect(xml).toMatch(/opt_pred_shadow.*NUM">5/s);
+    });
+
+    it('replaces stake shadow-field with correct value (DIGITEVEN)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ contract: 'DIGITEVEN', family: 'evenodd' });
+
+        await act(async () => {
+            await result.current.runSignal(signal, signal.market, {
+                ...defaultOptions,
+                stake: 5.0,
+            });
+        });
+
+        const xml = mockLoad.mock.calls[0][0].block_string;
+        expect(xml).toMatch(/opt_amt_shadow.*NUM">5/s);
+    });
+
+    it('replaces prediction shadow-field with correct value (DIGITEVEN)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ contract: 'DIGITEVEN', family: 'evenodd' });
+
+        await act(async () => {
+            await result.current.runSignal(signal, signal.market, defaultOptions);
+        });
+
+        const xml = mockLoad.mock.calls[0][0].block_string;
+        // Even = side 0
+        expect(xml).toMatch(/opt_pred_shadow.*NUM">0/s);
+    });
+
+    it('replaces prediction shadow-field with correct value (DIGITMATCH)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ contract: 'DIGITMATCH', barrier: 3, family: 'matchesdiffers' });
+
+        await act(async () => {
+            await result.current.runSignal(signal, signal.market, defaultOptions);
+        });
+
+        const xml = mockLoad.mock.calls[0][0].block_string;
+        expect(xml).toMatch(/opt_pred_shadow.*NUM">3/s);
+    });
+
+    it('rejects signal with missing sample_size (undefined)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: undefined as any });
+
+        await expect(
+            result.current.runSignal(signal, signal.market, defaultOptions)
+        ).rejects.toThrow('not valid for execution');
+    });
+
+    it('rejects signal with null sample_size', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: null as any });
+
+        await expect(
+            result.current.runSignal(signal, signal.market, defaultOptions)
+        ).rejects.toThrow('not valid for execution');
+    });
+
+    it('rejects signal with non-numeric sample_size', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: 'invalid' as any });
+
+        await expect(
+            result.current.runSignal(signal, signal.market, defaultOptions)
+        ).rejects.toThrow('not valid for execution');
+    });
+
+    it('rejects signal with insufficient sample_size', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: 5 });
+
+        await expect(
+            result.current.runSignal(signal, signal.market, defaultOptions)
+        ).rejects.toThrow('not valid for execution');
+    });
+
+    it('accepts signal with sample_size exactly at minimum (20)', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: 20 });
+
+        const promise = result.current.runSignal(signal, signal.market, defaultOptions);
+        await expect(promise).resolves.toBeUndefined();
+    });
+
+    it('accepts signal with sample_size above minimum', async () => {
+        const { result } = setupRunner(true, true);
+        mockWorkspace();
+
+        const signal = makeSignal({ sample_size: 21 });
+
+        const promise = result.current.runSignal(signal, signal.market, defaultOptions);
+        await expect(promise).resolves.toBeUndefined();
+    });
 });
 
 describe('Market Suggestions execution - Over 1 entry digits', () => {

@@ -76,7 +76,7 @@ const isSignalFresh = (signal: TSignal): boolean => {
 const isSignalValid = (signal: TSignal): boolean => {
     // signal from signal-engine.ts uses `contract` property
     const contract = signal.contract;
-    if (signal.sample_size < MIN_SAMPLE_SIZE) return false;
+    if (signal.sample_size == null || !Number.isFinite(signal.sample_size) || signal.sample_size < MIN_SAMPLE_SIZE) return false;
     if (signal.strength === 'weak' || signal.strength === 'moderate') return false;
     
     if (contract === 'DIGITOVER' || contract === 'DIGITUNDER') {
@@ -139,8 +139,9 @@ const patchOverUnderXml = (xml: string, signal: TSignal, market: string, options
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
     x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
-    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
-    x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$1${barrier}`);
+    x = x.replace(/(id="opt_amt_shadow">\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\s*<field name="NUM">)[^<]*/, `$1${side}`);
+    x = x.replace(/(id="opt_pred_shadow">\s*<field name="NUM">)[^<]*/, `$1${barrier}`);
 
     if (isOver) {
         x = x.replace(/<field name="PURCHASE_LIST">DIGITUNDER<\/field>/g, '<field name="PURCHASE_LIST">DIGITOVER</field>');
@@ -179,7 +180,8 @@ const patchEvenOddXml = (xml: string, signal: TSignal, market: string, options: 
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
     x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
-    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_amt_shadow">\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\s*<field name="NUM">)[^<]*/, `$1${side}`);
 
     if (isEven) {
         x = x.replace(/<field name="PURCHASE_LIST">DIGITODD<\/field>/g, '<field name="PURCHASE_LIST">DIGITEVEN</field>');
@@ -220,8 +222,8 @@ const patchMatchDiffersXml = (xml: string, signal: TSignal, market: string, opti
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
     x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
-    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
-    x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$1${digit}`);
+    x = x.replace(/(id="opt_amt_shadow">\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\s*<field name="NUM">)[^<]*/, `$1${digit}`);
 
     if (isMatch) {
         x = x.replace(/<field name="PURCHASE_LIST">DIGITDIFF<\/field>/g, '<field name="PURCHASE_LIST">DIGITMATCH</field>');
@@ -266,8 +268,8 @@ const patchOver1EntryBotXml = (xml: string, signal: TSignal, market: string, opt
     x = x.replace(/(<variable id="v_market">)[^<]*/, `$1${market}`);
 
     x = x.replace(/(id="opt_dur_shadow">\s*<field name="NUM">)[^<]*/, `$1${duration}`);
-    x = x.replace(/(id="opt_amt_shadow">\\s*<field name="NUM">)[^<]*/, `$1${stake}`);
-    x = x.replace(/(id="opt_pred_shadow">\\s*<field name="NUM">)[^<]*/, `$11`);
+    x = x.replace(/(id="opt_amt_shadow">\s*<field name="NUM">)[^<]*/, `$1${stake}`);
+    x = x.replace(/(id="opt_pred_shadow">\s*<field name="NUM">)[^<]*/, `$11`);
 
     // Ensure PURCHASE_LIST is DIGITOVER for both normal and recovery
     x = x.replace(/<field name="PURCHASE_LIST">DIGITUNDER<\/field>/g, '<field name="PURCHASE_LIST">DIGITOVER</field>');

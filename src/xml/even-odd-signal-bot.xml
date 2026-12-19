@@ -177,6 +177,12 @@
             <field name="VAR" id="v_stake">stake</field>
           </block>
         </value>
+        <value name="PREDICTION">
+          <shadow type="math_number_positive" id="opt_pred_shadow"><field name="NUM">0</field></shadow>
+          <block type="variables_get" id="opt_pred">
+            <field name="VAR" id="v_side">side</field>
+          </block>
+        </value>
       </block>
     </statement>
   </block>

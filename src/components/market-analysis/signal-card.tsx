@@ -40,8 +40,8 @@ const getExecutionEligibility = (signal: TSignal, isDemoAccount: boolean): { eli
     if (isSignalExpired(signal)) {
         reasons.push('Signal expired (older than 5 minutes)');
     }
-    if (signal.sample_size < MIN_SAMPLE_SIZE) {
-        reasons.push(`Insufficient sample size (${signal.sample_size} < ${MIN_SAMPLE_SIZE})`);
+    if (signal.sample_size == null || !Number.isFinite(signal.sample_size) || signal.sample_size < MIN_SAMPLE_SIZE) {
+        reasons.push(`Insufficient sample size (${signal.sample_size ?? 'none'} < ${MIN_SAMPLE_SIZE})`);
     }
     if (signal.strength === 'weak' || signal.strength === 'moderate') {
         reasons.push(`Signal strength "${signal.strength}" below execution threshold (requires "strong" or "very_strong")`);

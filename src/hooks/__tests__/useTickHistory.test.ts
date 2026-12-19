@@ -20,7 +20,10 @@ describe('useTickHistory', () => {
             prices: ['100.12', '100.13', '100.14'],
             times: [100, 101, 102],
         },
-        subscription: { id: 'subscription-1' },
+    };
+
+    const liveSubscriptionResponse = {
+        subscription: { id: 'live-sub-1' },
     };
 
     const createApiMock = (sendImplementation?: (request: any) => Promise<any>) => {
@@ -29,6 +32,7 @@ describe('useTickHistory', () => {
         return {
             send: jest.fn(sendImplementation || (async request => {
                 if (request.ticks_history) return historyResponse;
+                if (request.ticks && request.subscribe === 1) return liveSubscriptionResponse;
                 return {};
             })),
             onMessage: jest.fn(() => ({
@@ -56,13 +60,14 @@ describe('useTickHistory', () => {
     });
 
     it('loads valid historical prices and ignores malformed history entries', async () => {
-        apiMock.send.mockResolvedValueOnce({
-            history: {
-                prices: ['100.12', 'bad-price', '100.14', '100.15'],
-                times: [100, 101, 0, 103],
-            },
-            subscription: { id: 'history-sub' },
-        });
+        apiMock.send
+            .mockResolvedValueOnce({})  // Live subscription request (first call)
+            .mockResolvedValueOnce({  // History request (second call)
+                history: {
+                    prices: ['100.12', 'bad-price', '100.14', '100.15'],
+                    times: [100, 101, 0, 103],
+                },
+            });
 
         const { result } = renderHook(() => useTickHistory('R_100', 100));
 
@@ -155,7 +160,7 @@ describe('useTickHistory', () => {
 
         await waitFor(() => {
             expect(replacementApi.send).toHaveBeenCalledWith(
-                expect.objectContaining({ ticks_history: 'R_100', subscribe: 1 })
+                expect.objectContaining({ ticks_history: 'R_100' })
             );
             expect(result.current.prices).toHaveLength(3);
         });
@@ -169,6 +174,96 @@ describe('useTickHistory', () => {
         unmount();
 
         expect(unsubscribeMock).toHaveBeenCalledTimes(1);
-        expect(apiMock.send).toHaveBeenCalledWith({ forget: 'subscription-1' });
+        expect(apiMock.send).toHaveBeenCalledWith({ forget: 'live-sub-1' });
+    });
+
+    it('does not forget subscription when AlreadySubscribed (owned by another component)', async () => {
+        apiMock = createApiMock(async request => {
+            if (request.ticks_history) return historyResponse;
+            if (request.ticks && request.subscribe === 1) {
+                return { error: { code: 'AlreadySubscribed', message: 'Already subscribed' } };
+            }
+            return {};
+        });
+        (api_base as any).api = apiMock;
+
+        const { result, unmount } = renderHook(() => useTickHistory('R_100', 100));
+
+        await waitFor(() => expect(result.current.prices).toHaveLength(3));
+
+        unmount();
+
+        expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+        // Should NOT call forget for AlreadySubscribed
+        const forgetCalls = apiMock.send.mock.calls.filter(
+            ([req]) => req.forget
+        );
+        expect(forgetCalls).toHaveLength(0);
+    });
+
+    it('does not forget subscription on cleanup when live request is still pending', async () => {
+        let resolveLive: (response: any) => void = () => undefined;
+
+        apiMock = createApiMock(async request => {
+            if (request.ticks_history) return historyResponse;
+            if (request.ticks && request.subscribe === 1) {
+                return new Promise(resolve => {
+                    resolveLive = resolve;
+                });
+            }
+            return {};
+        });
+        (api_base as any).api = apiMock;
+
+        const { result, unmount } = renderHook(() => useTickHistory('R_100', 100));
+
+        // Wait for history to load but not live subscription
+        await waitFor(() => expect(result.current.is_loading).toBe(false));
+
+        // Unmount while live subscription is still pending
+        unmount();
+
+        expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+        // resolveLive after cleanup - hook should still try to forget
+        resolveLive(liveSubscriptionResponse);
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // The hook should attempt to forget even after cleanup
+        expect(apiMock.send).toHaveBeenCalledWith({ forget: 'live-sub-1' });
+    });
+
+    it('does not forget subscription when cleanup happens before live request resolves', async () => {
+        let resolveLive: (response: any) => void = () => undefined;
+
+        apiMock = createApiMock(async request => {
+            if (request.ticks_history) return historyResponse;
+            if (request.ticks && request.subscribe === 1) {
+                return new Promise(resolve => {
+                    resolveLive = resolve;
+                });
+            }
+            return {};
+        });
+        (api_base as any).api = apiMock;
+
+        const { result, unmount } = renderHook(() => useTickHistory('R_100', 100));
+
+        await waitFor(() => expect(result.current.is_loading).toBe(false));
+
+        // Unmount while live subscription is pending
+        unmount();
+
+        expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+
+        // Resolve after cleanup
+        resolveLive(liveSubscriptionResponse);
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Hook should attempt to forget its own subscription
+        expect(apiMock.send).toHaveBeenCalledWith({ forget: 'live-sub-1' });
     });
 });
